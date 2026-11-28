@@ -270,12 +270,22 @@ class HubAssistant:
     async def _turn(self, text: str) -> str:
         dry = self._dry()
         if dry is not None:
-            saved = [(b, list(b._history), list(b._exchange_taint), b._last_turn_at)
-                     for _n, b in getattr(self.brain, "brains", [("", self.brain)]) if hasattr(b, "_history")]
+            brains = [b for _n, b in getattr(self.brain, "brains", [("", self.brain)]) if hasattr(b, "_history")]
+            real = [(list(b._history), list(b._exchange_taint), b._last_turn_at) for b in brains]
+            # a check that's a conversation ("open spotify" then "close it") keeps its own history
+            key = getattr(self._channel, "dry_key", None)
+            store = self.__dict__.setdefault("_dry_histories", {})
+            mine = store.get(key) or [([], [], None) for _ in brains]
+            for b, (hist, taint, last) in zip(brains, mine):
+                b._history[:], b._exchange_taint[:], b._last_turn_at = list(hist), list(taint), last
             try:
                 return await self._turn_inner(text)
-            finally:   # a check leaves Manav's real conversation as it was
-                for b, hist, taint, last in saved:
+            finally:   # and Manav's real conversation is left exactly as it was
+                if key is not None:
+                    store[key] = [(list(b._history), list(b._exchange_taint), b._last_turn_at) for b in brains]
+                    while len(store) > 20:
+                        store.pop(next(iter(store)))
+                for b, (hist, taint, last) in zip(brains, real):
                     b._history[:], b._exchange_taint[:], b._last_turn_at = hist, taint, last
         return await self._turn_inner(text)
 

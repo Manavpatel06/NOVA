@@ -548,6 +548,7 @@ class Talk:
         session.dry_calls = [] if dry_run else None
         if dry_run:
             channel.dry_run = session.dry_calls
+            channel.dry_key = id(session)
         if speak and self.voice_ready():
             session.prespeak = _Prespeak(self.voice)
             channel.on_text = session.prespeak.feed

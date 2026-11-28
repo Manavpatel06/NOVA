@@ -459,3 +459,25 @@ async def test_a_dry_run_leaves_the_real_conversation_alone(tmp_path):
     ch.dry_run = []
     await a.turn("what's the capital of France", ch)
     assert agent._history == before
+
+
+async def test_a_dry_run_conversation_keeps_its_own_history(tmp_path):
+    from nova.brain.agent import Agent
+    from tests.test_brain_agent import FakeEgress, say
+    import dataclasses
+
+    cfg = dataclasses.replace(Config(), brain=dataclasses.replace(Config().brain, mode="api"))
+    a = HubAssistant(cfg, audit=AuditLog(tmp_path / "audit.log"), egress=None, brain=_Brain(), journal=False)
+    eg = FakeEgress([say("real"), say("one"), say("two")])
+    agent = Agent(cfg, eg, key_provider=lambda: "sk-ant-test", skills_provider=a.skills)
+    a.brain = agent
+    await a.turn("tell me a joke", _Channel())
+    real = list(agent._history)
+    for text in ("open spotify please", "now close it"):
+        ch = _Channel()
+        ch.dry_run, ch.dry_key = [], "check-1"
+        await a.turn(text, ch)
+    sent = [m["content"] for m in eg.bodies[2]["messages"] if m["role"] == "user"]
+    assert any("open spotify please" in str(c) for c in sent)        # the check's own earlier line
+    assert not any("tell me a joke" in str(c) for c in sent)         # but not Manav's real talk
+    assert agent._history == real

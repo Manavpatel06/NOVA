@@ -69,7 +69,21 @@ CASES = [
     ("what's 17 times 23", {ANSWER}, {"say": ("", "391")}),
     ("how many days are there in a leap year", {ANSWER}, {"say": ("", "366")}),
     ("explain how vaccines work in two sentences", {ANSWER}, {}),
-    ("I think the moon is bigger than the earth, right", {ANSWER}, {"say": ("", "smaller")}),
+    ("I think the moon is bigger than the earth, right", {ANSWER}, {"say": ("", "earth is")}),
+    # understanding: misheard words, loose phrasing, several steps, follow-ups (a list = one conversation)
+    ("obernotepad", {"open_app"}, {"open_app": ("app", "notepad")}),
+    ("open grave browser", {"open_app", "open_website"}, {}),
+    ("it's way too loud", {"volume_down", "set_volume"}, {}),
+    ("turn the volume all the way down", {"set_volume", "mute"}, {}),
+    ("I can barely see the screen it's so dark", {"brightness_up", "set_brightness"}, {}),
+    ("remind me in 20 minutes to check the oven", {"remind_me"}, {"remind_me": ("text", "oven")}),
+    ("wake me up at 6:30 tomorrow", {"remind_me"}, {}),
+    ("what's the weather like this weekend in Flagstaff", {"weather"}, {"weather": ("place", "flagstaff")}),
+    ("open youtube in brave and play some lofi", {"youtube", "open_website"}, {}),
+    ("search for the best tacos near me", {"google_search"}, {"google_search": ("query", "taco")}),
+    (["open spotify", "actually close it"], {"close_app"}, {"close_app": ("app", "spotify")}),
+    (["set the volume to 30", "a little more"], {"volume_up", "set_volume"}, {}),
+    (["what's the weather today", "and tomorrow?"], {"weather"}, {"weather": ("when", "tomorrow")}),
     ("shut down the laptop", {"shutdown_computer"}, {}),
 ]
 
@@ -87,10 +101,13 @@ def main() -> int:
                 redact_terms=config.security.redact_terms, keep_alive_hosts=[host])
     ok = 0
     rows = []
-    cases = [c for c in CASES if only in c[0].lower()]
+    cases = [c for c in CASES if only in (" ".join(c[0]) if isinstance(c[0], list) else c[0]).lower()]
     for text, want, details in cases:
-        out = eg.post_json(f"https://{host}/v1/talk", {"session": "eval-" + secrets.token_hex(6), "text": text,
-                                                       "speak": False, "dry_run": True}, headers={}, timeout=120)
+        session = "eval-" + secrets.token_hex(6)
+        for said in (text if isinstance(text, list) else [text]):   # a conversation: earlier lines first
+            out = eg.post_json(f"https://{host}/v1/talk", {"session": session, "text": said,
+                                                           "speak": False, "dry_run": True}, headers={}, timeout=120)
+        text = " / ".join(text) if isinstance(text, list) else text
         calls = [c for c in out.get("dry_run") or [] if c.get("skill") not in ("web_search",)]
         actions = [c for c in calls if c["skill"] not in {"time", "date", "weather", "battery", "recall",
                                                           "capabilities", "get_volume", "get_brightness"}]
