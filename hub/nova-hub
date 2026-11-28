@@ -23,6 +23,7 @@
 #   nova-hub tune [off]  quicker replies: Wi-Fi power saving off, CPU performance profile (asks first)
 #   nova-hub hearing fast|accurate   speech-to-text: base.en (~2.5x quicker) or small.en (fewer mistakes)
 #   nova-hub wifi      how good the hub's Wi-Fi is (signal, band, speed, power saving)
+#   nova-hub heard     the last things NOVA acted on from the mics, and why
 set -uo pipefail
 
 NOVA_DIR="${NOVA_DIR:-$HOME/NOVA}"
@@ -324,6 +325,15 @@ cmd_voice() {
   health | jq -e '.voice_ready' >/dev/null 2>&1 && good "NOVA on the hub can hear and speak" \
     || note "restarting; check in a minute with: nova-hub status"
   cmd_talk
+}
+
+cmd_heard() {
+  # ADR 0035: the last sentences NOVA acted on from the mics, and why ("why did NOVA answer that?")
+  local owner; owner="$(cat "$DATA_DIR/hub_owner" 2>/dev/null)"
+  curl -fsS --max-time 10 -H "Tailscale-User-Login: $owner" -H "Content-Type: application/json" \
+    -d '{}' "http://127.0.0.1:$PORT/v1/heard" \
+    | jq -r '.heard[]? | "\(.at)  \(.device)  [\(.why); sure \(.confidence)]  \(.heard)"' 2>/dev/null \
+    || echo "Nothing yet (or the hub isn't running: nova-hub logs)"
 }
 
 cmd_wifi() {
@@ -687,5 +697,6 @@ case "${1:-status}" in
   tune)   shift; cmd_tune "$@" ;;
   hearing) shift; cmd_hearing "$@" ;;
   wifi)   cmd_wifi ;;
-  *) sed -n '2,26p' "$0"; exit 1 ;;
+  heard)  cmd_heard ;;
+  *) sed -n '2,27p' "$0"; exit 1 ;;
 esac

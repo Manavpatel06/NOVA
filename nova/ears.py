@@ -25,7 +25,7 @@ from nova.log import get_logger
 
 _log = get_logger("ears")
 
-AFTER_SPEECH_S = 0.4   # keep ignoring the mic this long after NOVA stops talking
+AFTER_SPEECH_S = 1.0   # keep ignoring the mic this long after NOVA stops talking (its echo; ADR 0035)
 
 
 def to_pcm16(audio: Any) -> bytes:

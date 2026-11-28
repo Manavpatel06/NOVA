@@ -92,6 +92,9 @@ def split_speech(text: str) -> list[str]:
 
 
 FOLLOW_UP_S = 8.0        # after a bare "Nova": the next sentence needs no name
+MIN_CONFIDENCE = -0.8    # always-open mics: less sure than this is noise heard as words (ADR 0035)
+ECHO_S = 30.0            # NOVA's own recent replies, to recognise hearing itself (ADR 0035)
+HEARD_KEEP = 30          # the last things acted on, for "why did NOVA do that?" (RAM only)
 
 
 class _Session:
@@ -205,6 +208,10 @@ class Talk:
         self._sessions: dict[str, _Session] = {}
         self._speech: dict[str, dict[str, Any]] = {}
         self._guard = threading.Lock()
+        from collections import deque
+
+        self._said: "deque[tuple[float, str]]" = deque(maxlen=6)   # (when, NOVA's reply) on any channel
+        self.heard_log: "deque[dict[str, Any]]" = deque(maxlen=HEARD_KEEP)
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, name="talk", daemon=True).start()
 
@@ -307,11 +314,57 @@ class Talk:
         if not isinstance(body.get("audio"), str):
             raise HubError("send audio")
         t0 = time.monotonic()
-        heard = self._heard({"audio": body["audio"]})
+        heard, confidence = self._heard_scored(body["audio"])
         stt_ms = int((time.monotonic() - t0) * 1000)
-        return self._timed(self._with_stt(stt_ms, self.hear_text(device, heard, want_audio=body.get("speak"))), t0)
+        cfg = getattr(self.assistant, "config", None)
+        floor = float(getattr(getattr(cfg, "hub", None), "min_confidence", MIN_CONFIDENCE))
+        if heard and confidence < floor:
+            return {"ignored": True}      # sound that only looked like words to Whisper
+        return self._timed(self._with_stt(stt_ms, self.hear_text(device, heard, want_audio=body.get("speak"),
+                                                                 confidence=confidence)), t0)
 
-    def hear_text(self, device: str, heard: str, *, want_audio: Any = True) -> dict[str, Any]:
+    def _heard_scored(self, audio: str) -> tuple[str, float]:
+        scored = getattr(self.voice, "transcribe_scored", None)
+        if scored is None or not self.voice_ready():
+            return self._heard({"audio": audio}), 0.0
+        try:
+            pcm = base64.b64decode(audio, validate=True)
+        except (binascii.Error, ValueError):
+            raise HubError("audio must be base64") from None
+        try:
+            return scored(pcm)
+        except ValueError as exc:
+            raise HubError(str(exc)) from None
+
+    def _is_echo(self, heard: str) -> bool:
+        """NOVA hearing its own voice -- from this device's speaker after it
+        stopped listening to itself, or another device's (ADR 0035)."""
+        import difflib
+
+        from nova.hub.conversation import words as _words
+
+        h = " ".join(_words(heard))
+        if len(h) < 6:
+            return False
+        now = time.monotonic()
+        for when, said in list(self._said):
+            if now - when > ECHO_S:
+                continue
+            s = " ".join(_words(said))
+            if h in s or difflib.SequenceMatcher(None, h, s).ratio() >= 0.6:
+                return True
+            # a tail or a stretch of the reply: most of its words, in the reply
+            hw = h.split()
+            if len(hw) >= 3 and sum(w in set(s.split()) for w in hw) / len(hw) >= 0.8:
+                return True
+        return False
+
+    def _log_heard(self, device: str, text: str, why: str, confidence: float) -> None:
+        self.heard_log.append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "device": device, "heard": text[:300],
+                               "why": why, "confidence": round(float(confidence), 2)})
+
+    def hear_text(self, device: str, heard: str, *, want_audio: Any = True,
+                  confidence: float = 0.0) -> dict[str, Any]:
         from nova.brain.address import strip_address
         from nova.hub.conversation import is_closer
         from nova.security.tiers import ArmedBy
@@ -328,18 +381,22 @@ class Talk:
             if not heard:
                 return {"ignored": True}
             names = self._names()
+            if self._is_echo(heard):
+                return {"ignored": True}   # NOVA's own voice coming back through a mic ("NOVA here...")
             command = strip_address(heard, names)
+            why = "said 'Nova'"
             now = time.monotonic()
             if command is None and now < session.follow_until:
-                command = heard
+                command, why = heard, "right after a bare 'Nova'"
             elif command is None and now < session.convo_until:
                 if is_closer(heard, names):
                     return self._close(session, heard, want_audio)
                 if self._for_nova(session, heard, now):
-                    command = heard
+                    command, why = heard, "conversation: judged to be for NOVA"
             session.follow_until = 0.0
             if command is None:
                 return {"ignored": True}
+            self._log_heard(device, heard, why, confidence)
             if command == "":
                 session.follow_until = time.monotonic() + FOLLOW_UP_S
                 return self._out("", "Yes?", awaiting=True, want_audio=want_audio)
@@ -518,6 +575,8 @@ class Talk:
         synthesized in the background while it plays, and fetched in order
         with more(). Short replies are one piece, exactly as before."""
         out: dict[str, Any] = {"heard": heard, "say": words, "awaiting": awaiting}
+        if words:
+            self._said.append((time.monotonic(), words))
         self._face("speaking", words)
         if want_audio is not False and self.voice_ready() and words:
             parts = split_speech(words)

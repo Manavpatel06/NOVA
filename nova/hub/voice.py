@@ -103,6 +103,11 @@ class HubVoice:
 
     def transcribe(self, pcm16: bytes) -> str:
         """16 kHz mono int16 PCM -> text ("" for silence)."""
+        return self.transcribe_scored(pcm16)[0]
+
+    def transcribe_scored(self, pcm16: bytes) -> tuple[str, float]:
+        """(text, confidence): Whisper's average log-probability for the least
+        sure part of what it heard -- 0 is certain, -1 is a guess (ADR 0035)."""
         import numpy as np
 
         if len(pcm16) % 2:
@@ -111,7 +116,7 @@ class HubVoice:
             raise ValueError(f"audio longer than {MAX_SECONDS} seconds")
         audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         if audio.size < SAMPLE_RATE // 4:  # under a quarter second: nothing was said
-            return ""
+            return "", 0.0
         with self._turn:
             self._hearing += 1
         try:
@@ -121,7 +126,7 @@ class HubVoice:
                 self._hearing -= 1
                 self._turn.notify_all()
 
-    def _transcribe(self, audio) -> str:
+    def _transcribe(self, audio) -> tuple[str, float]:
         from nova.stt.transcriber import _is_silence_hallucination
 
         with self._stt_lock:
@@ -138,7 +143,14 @@ class HubVoice:
                                                initial_prompt=words or None,
                                                hotwords=None if words else "Nova Manav", vad_filter=True,
                                                beam_size=5, without_timestamps=True)
-            return "".join(s.text for s in segments if not _is_silence_hallucination(s)).strip()
+            kept = [s for s in segments if not _is_silence_hallucination(s)]
+            text = "".join(s.text for s in kept).strip()
+            # how sure Whisper was: the least sure part (ADR 0035). Real commands measured -0.41 at
+            # worst; garbled sound that came out as words, -0.46 to -1.3
+            confidence = min((float(s.avg_logprob) for s in kept), default=0.0)
+            if text and _parrots(text, words):
+                confidence = -9.0   # the word list read back, not speech ("Canvas, Tempe, Canvas")
+            return text, confidence
 
     # --- text to speech ---------------------------------------------------
 
@@ -173,6 +185,18 @@ class HubVoice:
             pcm, rate = self._load_tts().create(text, voice=self.voice, lang="en-us")
         samples = np.clip(np.asarray(pcm, dtype=np.float32), -1.0, 1.0)
         return to_wav((samples * 32767.0).astype("<i2").tobytes(), int(rate))
+
+
+def _parrots(text: str, prompt: str) -> bool:
+    """Whisper repeating its own word list back on non-speech: every word is
+    from the list, or one word over and over."""
+    ws = re.findall(r"[a-z0-9']+", text.lower())
+    if not ws:
+        return False
+    listed = set(re.findall(r"[a-z0-9']+", (prompt or "").lower())) - {"words"}
+    if len(ws) >= 2 and listed and all(w in listed for w in ws) and ws[0] != "nova":
+        return True
+    return len(ws) >= 3 and len(set(ws)) <= max(1, len(ws) // 3)
 
 
 def to_wav(pcm16: bytes, rate: int) -> bytes:

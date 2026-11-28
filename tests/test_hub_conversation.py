@@ -47,9 +47,15 @@ def test_filler_is_never_for_nova(text):
     assert quick_verdict(text, 1.0) is False
 
 
-@pytest.mark.parametrize("text", ["and close it", "What about tomorrow?", "actually make it 7", "louder"])
+@pytest.mark.parametrize("text", ["and close it", "What about tomorrow?", "actually make it 7"])
 def test_a_follow_up_right_after_nova_spoke_is_for_nova(text):
     assert quick_verdict(text, 3.0) is True
+
+
+@pytest.mark.parametrize("text", ["louder", "what?", "Is it?", "Who's that on the phone?"])
+def test_short_or_question_only_sentences_go_to_the_judge(text):
+    # ADR 0035: a lone word or any question could be the TV or someone else
+    assert quick_verdict(text, 3.0) is None
 
 
 def test_later_or_unclear_sentences_go_to_the_judge():

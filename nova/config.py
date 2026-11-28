@@ -563,6 +563,9 @@ class HubConfig:
     #: NOVA warns first (2026-11-25): at this local hour, an iPhone heads-up of
     #: how many Canvas assignments are due in the next two days. -1 = off.
     heads_up_hour: int = field(default=8, metadata={"bounds": Bounds(lo=-1, hi=23)})
+    #: always-open mics (ADR 0035): a sentence Whisper is less sure of than this (its average
+    #: log-probability; real commands measured -0.41 at worst) is treated as noise, not words
+    min_confidence: float = field(default=-0.8, metadata={"bounds": Bounds(lo=-3.0, hi=0.0)})
 
 
 @dataclass(frozen=True)

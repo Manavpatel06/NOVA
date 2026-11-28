@@ -194,3 +194,5 @@ hub:
   # NOVA warns first: hub unplugged / hot / disk full, and at this hour a
   # heads-up of Canvas assignments due in the next two days (-1 = off)
   heads_up_hour: 8
+  # always-open mics: ignore what Whisper wasn't sure it heard (lower = accept more; ADR 0035)
+  min_confidence: -0.8

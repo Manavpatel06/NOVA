@@ -63,6 +63,7 @@ class HubService:
         "/v1/build/start": "build_start",
         "/v1/build/list": "build_list",
         "/v1/connectors": "connectors_status",
+        "/v1/heard": "heard_log",
     }
 
     def __init__(
@@ -168,6 +169,13 @@ class HubService:
             raise HubError(str(exc)) from None
 
     connectors: Any = None   # connected apps (ADR 0030), set by serve()
+
+    def heard_log(self, body: Any = None) -> dict[str, Any]:
+        """The last sentences NOVA acted on from the always-open mics, and why
+        (ADR 0035; RAM only, owner only). Speech NOVA ignored is never kept."""
+        if self.talk is None:
+            return {"heard": []}
+        return {"heard": list(getattr(self.talk, "heard_log", []))}
 
     def connectors_status(self, body: Any = None) -> dict[str, Any]:
         """Which connected apps are running, and how many tools each offers (no secrets)."""
