@@ -350,3 +350,45 @@ def sleep_computer() -> None:
     # SetSuspendState(hibernate=False, force=False, disableWakeEvents=False)
     if not ctypes.windll.powrprof.SetSuspendState(False, False, False):
         raise WinOpsError("SetSuspendState failed")
+
+
+# --- hold-to-talk key (ADR 0036) ---------------------------------------------------------
+# Asking Windows "is this key down right now?" a few times a second: no hook, no driver,
+# nothing installed, and no key press is ever recorded or passed on.
+
+KEY_CODES = {
+    "ctrl": 0x11, "left ctrl": 0xA2, "right ctrl": 0xA3, "alt": 0x12, "left alt": 0xA4, "right alt": 0xA5,
+    "shift": 0x10, "left shift": 0xA0, "right shift": 0xA1, "win": 0x5B, "space": 0x20, "caps lock": 0x14,
+    "scroll lock": 0x91, "pause": 0x13, "insert": 0x2D, "menu": 0x5D, "`": 0xC0,
+    **{f"f{n}": 0x6F + n for n in range(1, 25)},
+}
+
+
+def parse_talk_key(spec: str) -> list[int]:
+    """"right ctrl" or "ctrl+alt+space" -> Windows key codes. ValueError if a name isn't known."""
+    names = [part.strip().lower() for part in (spec or "").split("+") if part.strip()]
+    if not names:
+        return []
+    codes = []
+    for name in names:
+        if name in KEY_CODES:
+            codes.append(KEY_CODES[name])
+        elif len(name) == 1 and name.isalnum():
+            codes.append(ord(name.upper()))
+        else:
+            raise ValueError(f"unknown key {name!r}; use names like: right ctrl, ctrl+alt+space, f9")
+    return codes
+
+
+def talk_key_held(spec: str):
+    """A function that says whether the talk key is down right now, or None (no key set, a
+    name that isn't known, or not on Windows)."""
+    try:
+        codes = parse_talk_key(spec)
+    except ValueError:
+        return None
+    if not codes or not hasattr(ctypes, "windll"):
+        return None
+    state = ctypes.windll.user32.GetAsyncKeyState
+    state.argtypes, state.restype = [ctypes.c_int], ctypes.c_short
+    return lambda: all(state(code) & 0x8000 for code in codes)

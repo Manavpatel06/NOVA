@@ -318,10 +318,11 @@ class Talk:
         stt_ms = int((time.monotonic() - t0) * 1000)
         cfg = getattr(self.assistant, "config", None)
         floor = float(getattr(getattr(cfg, "hub", None), "min_confidence", MIN_CONFIDENCE))
-        if heard and confidence < floor:
+        addressed = body.get("addressed") is True   # said with the laptop's talk key held (ADR 0036)
+        if heard and confidence < floor and not addressed:
             return {"ignored": True}      # sound that only looked like words to Whisper
         return self._timed(self._with_stt(stt_ms, self.hear_text(device, heard, want_audio=body.get("speak"),
-                                                                 confidence=confidence)), t0)
+                                                                 confidence=confidence, addressed=addressed)), t0)
 
     def _heard_scored(self, audio: str) -> tuple[str, float]:
         scored = getattr(self.voice, "transcribe_scored", None)
@@ -364,7 +365,7 @@ class Talk:
                                "why": why, "confidence": round(float(confidence), 2)})
 
     def hear_text(self, device: str, heard: str, *, want_audio: Any = True,
-                  confidence: float = 0.0) -> dict[str, Any]:
+                  confidence: float = 0.0, addressed: bool = False) -> dict[str, Any]:
         from nova.brain.address import strip_address
         from nova.hub.conversation import is_closer
         from nova.security.tiers import ArmedBy
@@ -386,7 +387,9 @@ class Talk:
             command = strip_address(heard, names)
             why = "said 'Nova'"
             now = time.monotonic()
-            if command is None and now < session.follow_until:
+            if command is None and addressed:
+                command, why = heard, "talk key held"
+            elif command is None and now < session.follow_until:
                 command, why = heard, "right after a bare 'Nova'"
             elif command is None and now < session.convo_until:
                 if is_closer(heard, names):

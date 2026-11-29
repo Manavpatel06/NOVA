@@ -365,6 +365,9 @@ class Agent:
             except Exception as exc:  # noqa: BLE001
                 status = getattr(exc, "status", None)
                 _log.error("Brain request failed (%s)", exc)
+                from nova import problems
+
+                problems.note("brain", f"api: {status or type(exc).__name__}: {exc}")
                 if self._spend is not None and status in (400, 402, 403) and "credit" in str(exc).lower():
                     self._spend.mark_exhausted()
                 if status in (401, 403):

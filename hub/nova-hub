@@ -3,6 +3,7 @@
 #
 #   nova-hub login     sign in to Tailscale + Claude, publish the hub, check everything  (run once)
 #   nova-hub status    checklist: is every part of the hub working?
+#   nova-hub doctor    status, plus what went wrong lately and why (brain, skills, apps, phone)
 #   nova-hub test      ask the local model ten sample sentences and time it
 #   nova-hub update    pull the latest NOVA from GitHub and restart
 #   nova-hub logs      the hub service's recent log
@@ -334,6 +335,41 @@ cmd_voice() {
   health | jq -e '.voice_ready' >/dev/null 2>&1 && good "NOVA on the hub can hear and speak" \
     || note "restarting; check in a minute with: nova-hub status"
   cmd_talk
+}
+
+cmd_doctor() {
+  # ADR 0036. Everything `status` checks, then what NOVA itself noticed going
+  # wrong lately: reasons and times only, never what was said.
+  cmd_status
+  local h; h="$(health)"
+  [[ -n "$h" ]] || return 1
+  say "Thinking"
+  local last; last=$(jq -r '.brain_last // ""' <<<"$h")
+  jq -r '(.brains // [])[] | "\(.name) \(.available)"' <<<"$h" | while read -r name ok; do
+    [[ "$ok" == "true" ]] && good "$name is ready" || bad "$name is not available"
+  done
+  [[ -n "$last" ]] && echo "   last answer came from: $last"
+  say "Connected apps"
+  local apps; apps=$(curl -fsS --max-time 15 -X POST -H 'Content-Type: application/json' --data '{}' \
+                      "http://127.0.0.1:$PORT/v1/connectors" 2>/dev/null | jq -r '(.connectors // [])[] | "\(.name) \(.state)"')
+  if [[ -z "$apps" ]]; then
+    note "none connected yet: nova-hub connect google  /  nova-hub connect canvas"
+  else
+    while read -r name state; do
+      [[ "$state" == "ready" ]] && good "$name" || bad "$name is $state: nova-hub connect test"
+    done <<<"$apps"
+  fi
+  if [[ "$(jq -r '.phone' <<<"$h")" == "true" ]]; then
+    say "Phone line"
+    local ph; ph=$(jq -r '(.phone_recent // []) | last | if . == null then "" else "\(.what) (\(.route // "-")) at \(.at | strftime("%H:%M UTC"))" end' <<<"$h")
+    if [[ -z "$ph" ]]; then note "no calls since NOVA last started"
+    elif [[ "$ph" == ok* ]]; then good "last call request: $ph"
+    else bad "last call request: $ph"; fi
+  fi
+  say "What went wrong lately (since NOVA last started)"
+  local probs; probs=$(jq -r '(.problems // [])[-12:][] | "\(.at | strftime("%H:%M")) UTC  \(.kind): \(.what)\(if .times then "  (x\(.times))" else "" end)"' <<<"$h")
+  if [[ -z "$probs" ]]; then good "nothing"; else echo "$probs" | sed 's/^/   /'; fi
+  echo
 }
 
 cmd_heard() {
@@ -711,6 +747,7 @@ cmd_backup() {
 case "${1:-status}" in
   login)  cmd_login ;;
   status) cmd_status ;;
+  doctor) cmd_doctor ;;
   test)   cmd_test ;;
   update) cmd_update ;;
   logs)   shift; cmd_logs "$@" ;;
@@ -732,5 +769,5 @@ case "${1:-status}" in
   hearing) shift; cmd_hearing "$@" ;;
   wifi)   cmd_wifi ;;
   heard)  cmd_heard ;;
-  *) sed -n '2,27p' "$0"; exit 1 ;;
+  *) sed -n '2,28p' "$0"; exit 1 ;;
 esac

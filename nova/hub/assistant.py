@@ -25,6 +25,7 @@ import inspect
 from typing import Any, Callable, Protocol
 
 from nova.log import get_logger
+from nova import problems
 from nova.security.ladder import Ladder
 from nova.security.tiers import ArmedBy, Origin
 from nova.security.voice_confirm import VoiceConfirmChannel
@@ -306,6 +307,7 @@ class HubAssistant:
                 reply = await spec.invoke(self._ctx(), **instant.params)
             except Exception as exc:  # noqa: BLE001 -- never retried: it may have half-run
                 _log.error("instant %s raised (%s)", instant.spec.name, type(exc).__name__)
+                problems.note("skill", f"{instant.spec.name}: {type(exc).__name__}")
                 return f"Sorry, something went wrong with {instant.spec.name}."
             if reply.success:
                 self._actions.append(instant.spec.name)
@@ -327,6 +329,7 @@ class HubAssistant:
                 if spec.tier is not Tier.READ:
                     return f"(dry run: {name} would run here; assume it worked)", True
             if spec is None or self._offline(name):
+                problems.note("skill", f"{name}: " + ("not a skill NOVA has" if spec is None else "its device is offline"))
                 return NOT_HERE, False
             ran.append(name)
             self._strict = tainted
@@ -336,11 +339,14 @@ class HubAssistant:
                 return f"bad parameters for {name}: {exc}", False
             except Exception as exc:  # noqa: BLE001
                 _log.error("tool %s raised (%s)", name, type(exc).__name__)
+                problems.note("skill", f"{name}: {type(exc).__name__}")
                 return f"{name} failed", False
             finally:
                 self._strict = False
             if reply.success:
                 self._actions.append(name)
+            else:
+                problems.note("skill", f"{name}: said it couldn't")
             return reply.text, reply.success
 
         try:
@@ -351,6 +357,7 @@ class HubAssistant:
                 result = await self.brain.respond(text, invoke_tool)
         except Exception as exc:  # noqa: BLE001 -- never let the brain take the turn down
             _log.error("brain crashed (%s)", type(exc).__name__)
+            problems.note("brain", f"crashed: {type(exc).__name__}")
             result = None
         if result is None:
             return "Something went wrong partway through that." if ran else NO_BRAIN
@@ -413,6 +420,7 @@ class FirstAvailable:
                 self.last = name
                 return result
             _log.warning("Brain %s couldn't answer; trying the next", name)
+            problems.note("brain", f"{name} couldn't answer; tried the next")
         return None
 
 

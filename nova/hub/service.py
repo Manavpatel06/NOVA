@@ -278,6 +278,12 @@ class HubService:
         out["assistant"] = self.talk is not None
         if self.devices is not None:
             out["devices"] = self.devices.status()
+        from nova import problems
+
+        out["problems"] = problems.recent()           # kinds and reasons, never words or numbers
+        brain = getattr(getattr(self.talk, "assistant", None), "brain", None)
+        out["brain_last"] = getattr(brain, "last", "") or ""
+        out["brains"] = [{"name": n, "available": bool(b.available())} for n, b in getattr(brain, "brains", [])]
         out["phone"] = bool(self.phone is not None and self.phone.configured())
         if out["phone"] and self.phone.last_event():
             out["phone_last"] = self.phone.last_event()   # a word and a time, never a number

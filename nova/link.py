@@ -161,9 +161,11 @@ class Link:
     def more(self, speech_id: str, part: int) -> dict:
         return self._post("/v1/talk/more", {"id": speech_id, "part": part}, 40.0)
 
-    def hear(self, pcm16: bytes) -> dict:
-        return self._post("/v1/link/hear", {"device": self.device,
-                                            "audio": base64.b64encode(pcm16).decode("ascii")}, 200.0)
+    def hear(self, pcm16: bytes, addressed: bool = False) -> dict:
+        body = {"device": self.device, "audio": base64.b64encode(pcm16).decode("ascii")}
+        if addressed:
+            body["addressed"] = True   # said with the talk key held (ADR 0036)
+        return self._post("/v1/link/hear", body, 200.0)
 
 
 async def _sleep(stop: asyncio.Event, seconds: float) -> None:
@@ -222,7 +224,15 @@ def main(argv: list[str] | None = None) -> int:
     if config.hub.listen:
         from nova.ears import Ears
 
-        ears = Ears(link.hear, listening=lambda: link.connected, more=link.more,
+        held = None
+        if config.hub.talk_key.strip():
+            from nova.system import winops
+
+            held = winops.talk_key_held(config.hub.talk_key)
+            if held is None:
+                _log.warning("The talk key %r isn't one NOVA Link knows (or this isn't Windows); "
+                             "say \"Nova, ...\" instead", config.hub.talk_key)
+        ears = Ears(link.hear, listening=lambda: link.connected, more=link.more, held=held,
                     silence_ms=config.wake.vad_silence_ms, max_ms=config.wake.max_utterance_ms,
                     min_speech_ms=config.wake.min_speech_ms)
         threading.Thread(target=ears.run, args=(stop_thread,), name="ears", daemon=True).start()

@@ -566,6 +566,10 @@ class HubConfig:
     #: always-open mics (ADR 0035): a sentence Whisper is less sure of than this (its average
     #: log-probability; real commands measured -0.41 at worst) is treated as noise, not words
     min_confidence: float = field(default=-0.8, metadata={"bounds": Bounds(lo=-3.0, hi=0.0)})
+    #: hold-to-talk on the laptop (ADR 0036): while this key is held, what the laptop's mic hears
+    #: is for NOVA -- no "Nova" needed, nothing judged. Names joined with "+": "right ctrl",
+    #: "ctrl+alt+space", "f9"... "" = off.
+    talk_key: str = "right ctrl"
 
 
 @dataclass(frozen=True)

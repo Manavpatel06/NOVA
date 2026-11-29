@@ -241,9 +241,11 @@ def _tools() -> list[dict]:
 
 
 def serve(config) -> int:
+    from nova import problems
     from nova.hub.listener import make_server
     from nova.hub.service import HubService
 
+    problems.watch_log()   # warnings and errors, kept for `nova-hub doctor` and /v1/health
     audit = _audit(config)
     egress = _egress(config, audit)
     model = _model(config, egress)

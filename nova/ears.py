@@ -26,6 +26,9 @@ from nova.log import get_logger
 _log = get_logger("ears")
 
 AFTER_SPEECH_S = 1.0   # keep ignoring the mic this long after NOVA stops talking (its echo; ADR 0035)
+RATE = 16000
+HOLD_MIN_S = 0.3       # a talk-key press shorter than this was a slip, not a sentence
+HOLD_MAX_S = 30.0      # and nothing longer than this is kept
 
 
 def to_pcm16(audio: Any) -> bytes:
@@ -57,15 +60,20 @@ class Ears:
         min_speech_ms: int = 300,
         play: Callable[[bytes], None] | None = None,
         more: Callable[[str, int], dict] | None = None,
+        held: Callable[[], bool] | None = None,
     ) -> None:
         self._send = send
+        self._held = held          # the talk key (ADR 0036): while down, everything heard is for NOVA
+        self._holding = False
+        self._hold: list[Any] = []
+        self._hold_len = 0
         self._more = more
         self._listening = listening
         self._seg_args = dict(silence_ms=silence_ms, max_ms=max_ms, min_speech_ms=min_speech_ms)
         self._play = play or play_wav
         self._busy = threading.Event()
         self._deaf_until = 0.0
-        self._work: "queue.Queue[bytes]" = queue.Queue(maxsize=2)
+        self._work: "queue.Queue[tuple[bytes, bool]]" = queue.Queue(maxsize=2)
 
     # --- the loop (its own thread) ------------------------------------------
 
@@ -88,45 +96,67 @@ class Ears:
             return
         worker = threading.Thread(target=self._worker, args=(stop,), name="ears-send", daemon=True)
         worker.start()
-        _log.info("Listening for \"Nova, ...\"")
+        _log.info("Listening for \"Nova, ...\"%s", " (or hold the talk key)" if self._held else "")
         try:
             while not stop.is_set():
                 try:
                     frame = cap.read(timeout=0.5)
                 except queue.Empty:
                     continue
-                if not self._listening() or self._busy.is_set() or time.monotonic() < self._deaf_until:
-                    if seg.in_speech:
-                        seg.reset()
-                    continue
-                utterance = seg.process(frame)
-                if utterance is not None:
-                    self.feed(to_pcm16(utterance))
+                self.frame(frame, seg)
         finally:
             cap.stop()
 
-    def feed(self, pcm16: bytes) -> None:
-        """One finished utterance (16 kHz mono int16)."""
+    def frame(self, frame: Any, seg: Any) -> None:
+        """One slice of microphone sound."""
+        blocked = not self._listening() or self._busy.is_set()
+        if self._held is not None and self._held() and not blocked:
+            if not self._holding:                       # the talk key just went down
+                self._holding, self._hold, self._hold_len = True, [], 0
+                if seg.in_speech:
+                    seg.reset()
+            if self._hold_len < HOLD_MAX_S * RATE:
+                self._hold.append(frame)
+                self._hold_len += len(frame)
+            return
+        if self._holding:                               # it came up: what was said is for NOVA
+            frames, self._hold, self._holding = self._hold, [], False
+            if not blocked and self._hold_len >= HOLD_MIN_S * RATE:
+                import numpy as np
+
+                self.feed(to_pcm16(np.concatenate(frames)), addressed=True)
+            return
+        if blocked or time.monotonic() < self._deaf_until:
+            if seg.in_speech:
+                seg.reset()
+            return
+        utterance = seg.process(frame)
+        if utterance is not None:
+            self.feed(to_pcm16(utterance))
+
+    def feed(self, pcm16: bytes, addressed: bool = False) -> None:
+        """One finished utterance (16 kHz mono int16). addressed: said with the
+        talk key held, so it is for NOVA whatever it starts with."""
         try:
             self._busy.set()
-            self._work.put_nowait(pcm16)
+            self._work.put_nowait((pcm16, addressed))
         except queue.Full:
             pass
 
     def _worker(self, stop: threading.Event) -> None:
         while not stop.is_set():
             try:
-                pcm16 = self._work.get(timeout=0.5)
+                pcm16, addressed = self._work.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
-                self.handle(pcm16)
+                self.handle(pcm16, addressed)
             finally:
                 self._busy.clear()
 
-    def handle(self, pcm16: bytes) -> dict:
+    def handle(self, pcm16: bytes, addressed: bool = False) -> dict:
         try:
-            out = self._send(pcm16)
+            out = self._send(pcm16, True) if addressed else self._send(pcm16)
         except Exception as exc:  # noqa: BLE001 -- the hub may be restarting
             _log.warning("Couldn't reach NOVA on the hub (%s)", type(exc).__name__)
             return {}
