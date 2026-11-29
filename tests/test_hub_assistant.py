@@ -481,3 +481,33 @@ async def test_a_dry_run_conversation_keeps_its_own_history(tmp_path):
     assert any("open spotify please" in str(c) for c in sent)        # the check's own earlier line
     assert not any("tell me a joke" in str(c) for c in sent)         # but not Manav's real talk
     assert agent._history == real
+
+
+async def test_a_long_session_brain_starts_fresh_when_the_way_of_talking_changes(tmp_path):
+    """2026-11-29: after phone calls the Max-plan brain told the laptop its tools "aren't available on this
+    connection"; it was still in the phone call's session."""
+    class _Long(_Brain):
+        def __init__(self):
+            super().__init__(answer="ok")
+            self._session = None
+            self.forgot = 0
+
+        async def respond(self, text, invoke_tool):
+            self._session = object()
+            return await super().respond(text, invoke_tool)
+
+        async def forget(self):
+            self.forgot += 1
+            self._session = None
+
+    brain = _Long()
+    a = _assistant(tmp_path, brain)
+    call, laptop = _Channel(), _Channel()
+    call.name, laptop.name = "a phone call", "your laptop"
+    await a.turn("tell me a joke about owls", call)
+    await a.turn("tell me another one please", call)
+    assert brain.forgot == 0                    # same way of talking: one conversation
+    await a.turn("what did the owl say then", laptop)
+    assert brain.forgot == 1                    # moved to the laptop: a fresh session
+    await a.turn("and one more about cats", laptop)
+    assert brain.forgot == 1

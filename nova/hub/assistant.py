@@ -230,6 +230,22 @@ class HubAssistant:
             return None
         return await self._channel.ask(prompt)
 
+    async def _new_channel(self, channel: Channel) -> None:
+        """A brain that keeps one long session (the Max plan) starts a fresh one when Manav moves
+        from one way of talking to another. Found 2026-11-29: after two phone calls it still
+        believed it was "on a call" and told the laptop its tools "aren't available on this
+        connection" (the command check fell from 57 to 34 of 62)."""
+        name = str(getattr(channel, "name", "") or "")
+        last, self._last_channel = getattr(self, "_last_channel", name), name
+        if name == last:
+            return
+        for _n, b in getattr(self.brain, "brains", [("", self.brain)]):
+            if getattr(b, "_session", None) is not None and hasattr(b, "forget"):
+                try:
+                    await b.forget()
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("couldn't start a fresh session for the backup brain (%s)", type(exc).__name__)
+
     async def turn(self, text: str, channel: Channel) -> str:
         """Everything after speech became text; returns what NOVA says."""
         text = (text or "").strip()
@@ -238,6 +254,7 @@ class HubAssistant:
         async with self._lock:
             self._channel = channel
             self._actions: list[str] = []
+            await self._new_channel(channel)
             try:
                 reply = await self._turn(text)
             finally:

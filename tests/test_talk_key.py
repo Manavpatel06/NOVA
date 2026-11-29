@@ -118,3 +118,22 @@ def test_the_hub_acts_on_a_held_key_sentence_without_the_name():
     assert Talk(_Echo()).hear_text("laptop", "Nova, what time is it", want_audio=False, addressed=True)["say"] \
         == "did: what time is it"
     assert Talk(_Echo()).hear_text("laptop", "", want_audio=False, addressed=True) == {"ignored": True}
+
+
+def test_every_session_has_its_own_number_for_dry_runs():
+    """id() of a finished session can be handed to a new one; a later check then inherited an earlier
+    check's conversation ("a correction first: I said cold coffee was saved...")."""
+    import asyncio
+
+    from nova.hub.talk import _Session
+
+    loop = asyncio.new_event_loop()
+    try:
+        seen = set()
+        for _ in range(50):
+            s = _Session(loop)
+            assert s.serial not in seen
+            seen.add(s.serial)
+            del s
+    finally:
+        loop.close()

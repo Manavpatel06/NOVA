@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import itertools
 import re
 import secrets
 import threading
@@ -97,6 +98,9 @@ ECHO_S = 30.0            # NOVA's own recent replies, to recognise hearing itsel
 HEARD_KEEP = 30          # the last things acted on, for "why did NOVA do that?" (RAM only)
 
 
+_SERIALS = itertools.count(1)
+
+
 class _Session:
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.events: asyncio.Queue = asyncio.Queue()
@@ -110,6 +114,9 @@ class _Session:
         self.recent: list[tuple[str, str]] = []
         self.prespeak: _Prespeak | None = None
         self.dry_calls: list | None = None
+        #: never reused (id() is, once a session is gone: a later check then
+        #: inherited an earlier check's conversation, 2026-11-29)
+        self.serial = next(_SERIALS)
 
 
 class _Prespeak:
@@ -551,7 +558,7 @@ class Talk:
         session.dry_calls = [] if dry_run else None
         if dry_run:
             channel.dry_run = session.dry_calls
-            channel.dry_key = id(session)
+            channel.dry_key = session.serial
         if speak and self.voice_ready():
             session.prespeak = _Prespeak(self.voice)
             channel.on_text = session.prespeak.feed
