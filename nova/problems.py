@@ -19,7 +19,9 @@ KEPT = 20
 _MAX = 140
 _lock = threading.Lock()
 _items: list[dict[str, Any]] = []
-_SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{6,}|[A-Za-z0-9_-]{28,}|[0-9]{6,})")
+# long runs that mix letters and digits (keys, tokens), anything starting sk-, and long numbers;
+# a long plain name such as google_search_gmail_messages is not a secret and stays readable
+_SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{6,}|(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{28,}|[0-9]{6,})")
 
 
 def clean(text: Any) -> str:

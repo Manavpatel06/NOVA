@@ -32,3 +32,13 @@ def test_warnings_in_the_log_are_kept_and_info_is_not():
     seen = problems.recent()
     assert len(seen) == 1 and seen[0]["kind"] == "hub.something" and "couldn't answer" in seen[0]["what"]
     problems.clear()
+
+
+def test_a_long_skill_name_stays_readable_but_a_key_does_not():
+    problems.clear()
+    problems.note("skill", "google_search_gmail_messages_for_account: said it couldn't")
+    problems.note("phone", "address key 3fA9xQ2LmZ7pR4tV8wY1bC6dE0gH5jKn seen")
+    a, b = problems.recent()
+    assert a["what"].startswith("google_search_gmail_messages_for_account")
+    assert "3fA9xQ2LmZ7pR4tV8wY1bC6dE0gH5jKn" not in b["what"]
+    problems.clear()
