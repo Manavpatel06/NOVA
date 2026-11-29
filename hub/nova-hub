@@ -163,10 +163,31 @@ cmd_test() {
   "$PY" -m nova.hub selftest
 }
 
+# Finding memories by meaning (ADR 0037): a 34 MB open model (bge-small-en-v1.5, MIT) that runs on
+# this hub only. Manav said yes to this download on 2026-11-29. Checked against its checksum.
+EMBED_FILES=(
+  "model_quantized.onnx|https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/onnx/model_quantized.onnx|6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4"
+  "tokenizer.json|https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.json|d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+)
+ensure_embed_model() {
+  local dir="$NOVA_DIR/models/embed" entry file url sum
+  mkdir -p "$dir"
+  for entry in "${EMBED_FILES[@]}"; do
+    IFS='|' read -r file url sum <<<"$entry"
+    if ! echo "$sum  $dir/$file" | sha256sum -c --status >/dev/null 2>&1; then
+      curl -fsSL --retry 3 -o "$dir/$file.part" "$url" || { note "couldn't download the memory model ($file); memories are found by words for now"; return 1; }
+      echo "$sum  $dir/$file.part" | sha256sum -c --status || { rm -f "$dir/$file.part"; bad "the memory model ($file) didn't match its checksum"; return 1; }
+      mv "$dir/$file.part" "$dir/$file"
+    fi
+  done
+  good "memory model ready (finds memories by meaning, on this hub only)"
+}
+
 cmd_update() {
   say "Updating NOVA"
   git -C "$NOVA_DIR" pull --ff-only || { echo "Couldn't update (local changes?)."; return 1; }
   "$PY" -m pip install -q --no-deps -e "$NOVA_DIR"
+  ensure_embed_model
   install -m 755 "$NOVA_DIR/hub/nova-hub" "$HOME/.local/bin/nova-hub"
   cp "$NOVA_DIR"/hub/systemd/nova-*.{service,timer} "$HOME/.config/systemd/user/" && systemctl --user daemon-reload
   ollama pull "$MODEL" >/dev/null
@@ -351,6 +372,12 @@ cmd_doctor() {
     else bad "$name is not available"; fi
   done
   [[ -n "$last" ]] && echo "   last answer came from: $last"
+  say "Memory"
+  if [[ "$(jq -r '.memory.by_meaning // false' <<<"$h")" == "true" ]]; then
+    good "$(jq -r '.memory.facts // 0' <<<"$h") things remembered; found by meaning"
+  else
+    note "$(jq -r '.memory.facts // 0' <<<"$h") things remembered; found by words only (the memory model isn't installed: nova-hub update)"
+  fi
   say "Connected apps"
   local apps; apps=$(jq -r '(.connectors // [])[] | "\(.name) \(.state)"' <<<"$h")
   if [[ -z "$apps" ]]; then

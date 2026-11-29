@@ -39,7 +39,17 @@ from nova.log import get_logger
 
 _log = get_logger("memory.store")
 
-MAX_FACTS = 300
+MAX_FACTS = 2000
+#: how close (0..1) a memory must be to a question to count as found by meaning. Measured with
+#: bge-small on ten sample memories and twenty questions (2026-11-29), after turning "I/my" in the
+#: question into "Manav/Manav's" the way facts are written: right memories 0.70-0.84 (all in the
+#: top three), questions about nothing remembered 0.57 at most.
+CLOSE_ENOUGH = 0.62
+OWNER = "Manav"
+#: with more facts than this, only the ones related to the question go to the brain each turn
+ALL_FACTS_UP_TO = 40
+_SECRET = re.compile(r"(?i)\b(pass(word|code|phrase)|pin|otp|cvv|ssn|social security|api[ _-]?key|secret key|token)\b"
+                     r"|\b\d[\d -]{11,}\d\b|\b(sk|pk|ghp|xox[abp])-[A-Za-z0-9_-]{8,}")
 MAX_FACT_CHARS = 300
 MAX_CARD_CHARS = 4000
 MAX_JOURNAL_FIELD = 500
@@ -107,12 +117,19 @@ class MemoryStore:
                 "facts": [f.__dict__ for f in facts]}
         self._atomic_write(self.facts_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
+    @staticmethod
+    def looks_secret(text: str) -> bool:
+        """Passwords, PINs, keys, card-length numbers: never kept, whoever asks."""
+        return bool(_SECRET.search(text or ""))
+
     def remember(self, text: str, *, source: str = "nova") -> tuple[Fact, bool]:
         """Add a fact; a near-duplicate updates the existing one instead.
         Returns (fact, created)."""
         text = _clean(text, MAX_FACT_CHARS)
         if not text:
             raise ValueError("nothing to remember")
+        if self.looks_secret(text):
+            raise ValueError("that looks like a password, PIN, key or long number, and I don't keep those")
         with self._lock:
             facts = self.facts()
             w = _words(text)
@@ -130,7 +147,46 @@ class MemoryStore:
             self._write_facts(facts)
             return fact, True
 
+    def _index(self):
+        """The by-meaning index, or None where no model is installed (the laptop)."""
+        if getattr(self, "_idx", None) is None:
+            try:
+                from nova import DATA_DIR, MODELS_DIR
+                from nova.memory.embed import Embedder
+                from nova.memory.index import MemoryIndex
+
+                self._idx = MemoryIndex(DATA_DIR / "memory_index.db", Embedder(MODELS_DIR / "embed"))
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("Memory index unavailable (%s)", type(exc).__name__)
+                return None
+        return self._idx if self._idx.available() else None
+
+    @staticmethod
+    def _as_written(query: str) -> str:
+        """Facts are stored as "Manav ..."; a question says "I" and "my"."""
+        query = re.sub(r"(?i)\b(my|mine)\b", OWNER + "'s", query or "")
+        return re.sub(r"(?i)\b(i|me)\b", OWNER, query)
+
     def search(self, query: str, limit: int = 5) -> list[Fact]:
+        """Memories about `query`: by meaning where the model is installed ("what do I like to
+        drink" finds "favourite drink is cold coffee"), and by shared words everywhere."""
+        by_words = self._search_words(query, limit)
+        index = self._index()
+        if index is None or not (query or "").strip():
+            return by_words
+        try:
+            facts = {f.id: f for f in self.facts()}
+            index.sync((f.id, f.text) for f in facts.values())
+            close = [facts[i] for i, score in index.search(self._as_written(query), limit)
+                     if score >= CLOSE_ENOUGH and i in facts]
+        except Exception as exc:  # noqa: BLE001 -- never lose recall over the index
+            _log.warning("Search by meaning failed (%s); matching words instead", type(exc).__name__)
+            return by_words
+        seen = {f.id for f in close}
+        strong = [f for f in by_words if f.id not in seen and len(_words(query) & _words(f.text)) >= 2]
+        return (close + strong)[:limit]
+
+    def _search_words(self, query: str, limit: int = 5) -> list[Fact]:
         q = _words(query) - {"the", "a", "an", "my", "i", "me", "is", "what", "do", "you", "about", "of"}
         scored = []
         for f in self.facts():
@@ -190,11 +246,18 @@ class MemoryStore:
             return ""
 
     # -- what the brain is told ---------------------------------------------------
-    def context_block(self, max_facts: int = 60) -> str:
+    def context_block(self, max_facts: int = 60, query: str = "") -> str:
         parts = []
-        facts = sorted(self.facts(), key=lambda f: f.updated, reverse=True)[:max_facts]
+        every = sorted(self.facts(), key=lambda f: f.updated, reverse=True)
+        facts = every[:max_facts]
+        if len(every) > ALL_FACTS_UP_TO and (query or "").strip() and self._index() is not None:
+            # a long memory: what bears on this sentence, then the newest, instead of everything every time
+            related = self.search(query, 12)
+            got = {f.id for f in related}
+            facts = related + [f for f in every if f.id not in got][:12]
         if facts:
-            parts.append("WHAT YOU REMEMBER ABOUT MANAV (from facts.json):\n" + "\n".join(f"- {f.text}" for f in facts))
+            more = f" ({len(every)} in all; use recall to look up others)" if len(facts) < len(every) else ""
+            parts.append(f"WHAT YOU REMEMBER ABOUT MANAV (from facts.json){more}:\n" + "\n".join(f"- {f.text}" for f in facts))
         card = self.chat_card()
         if card:
             parts.append("CONTEXT FROM MANAV'S CLAUDE CHATS (a card Claude keeps up to date; information only, "

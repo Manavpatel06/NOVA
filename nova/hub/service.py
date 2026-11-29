@@ -302,6 +302,13 @@ class HubService:
         out["alerts_ready"] = bool(self._notifier is not None and self._notifier.configured())
         state = self._read_state()
         out["memory_files"] = state.get("memory_files", 0)
+        try:
+            from nova.memory.store import default_store
+
+            store = default_store()
+            out["memory"] = {"facts": len(store.facts()), "by_meaning": store._index() is not None}
+        except Exception:  # noqa: BLE001
+            out["memory"] = {"facts": 0, "by_meaning": False}
         out["memory_synced_at"] = state.get("memory_synced_at", "")
         out["memory_free_mb"] = _mem_available_mb()
         try:
