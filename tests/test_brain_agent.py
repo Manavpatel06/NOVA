@@ -201,8 +201,10 @@ async def test_bad_key_is_dropped_and_reread_later():
     a, _, _ = make_agent([err])
     invoke, _ = recorder()
     assert a.available()
+    assert a.trouble == ""
     assert await a.respond("hi", invoke) is None
     assert a._key is None
+    assert "key was refused" in a.trouble and "nova-hub apikey" in a.trouble   # said by `nova-hub doctor` and an alert
 
 
 def test_not_available_without_key_or_in_router_mode():

@@ -283,7 +283,12 @@ class HubService:
         out["problems"] = problems.recent()           # kinds and reasons, never words or numbers
         brain = getattr(getattr(self.talk, "assistant", None), "brain", None)
         out["brain_last"] = getattr(brain, "last", "") or ""
-        out["brains"] = [{"name": n, "available": bool(b.available())} for n, b in getattr(brain, "brains", [])]
+        out["brains"] = [{"name": n, "available": bool(b.available()), "trouble": getattr(b, "trouble", "") or ""}
+                         for n, b in getattr(brain, "brains", [])]
+        try:
+            out["connectors"] = self.connectors.status() if self.connectors is not None else []
+        except Exception:  # noqa: BLE001
+            out["connectors"] = []
         out["phone"] = bool(self.phone is not None and self.phone.configured())
         if out["phone"] and self.phone.last_event():
             out["phone_last"] = self.phone.last_event()   # a word and a time, never a number

@@ -306,8 +306,15 @@ def serve(config) -> int:
 
     from nova.hub.watch import Watch
 
+    def brain_trouble() -> str:
+        brain = getattr(getattr(service.talk, "assistant", None), "brain", None)
+        for name, b in getattr(brain, "brains", []):
+            if getattr(b, "trouble", ""):
+                return b.trouble
+        return ""
+
     watch = Watch(bark.say, connectors=connectors, state_path=DATA_DIR / "watch.json",
-                  heads_up_hour=config.hub.heads_up_hour)
+                  heads_up_hour=config.hub.heads_up_hour, brain_trouble=brain_trouble)
 
     def watcher() -> None:   # NOVA warns first: power, heat, disk, the morning heads-up
         while True:

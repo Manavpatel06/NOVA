@@ -119,3 +119,21 @@ def test_no_heads_up_without_canvas_or_when_nothing_is_due(tmp_path):
 def test_count_due():
     assert count_due(CANVAS) == (2, 1)
     assert count_due("No assignments due in the next 2 days.") == (0, 0)
+
+
+def test_a_brain_in_trouble_is_said_once_a_day():
+    """2026-11-29: the Claude API key had been refused for days; NOVA quietly got worse on its backup brain."""
+    from datetime import datetime
+
+    trouble = {"what": ""}
+    day = {"now": datetime(2026, 11, 29, 10, 0)}
+    w, t, said = _watch([{}], brain_trouble=lambda: trouble["what"], now=lambda: day["now"])
+    assert w.tick() == []
+    trouble["what"] = "the Claude API key was refused (run: nova-hub apikey)"
+    assert w.tick() == ["NOVA is on its backup brain: the Claude API key was refused (run: nova-hub apikey)."]
+    assert w.tick() == []                               # not again today
+    day["now"] = datetime(2026, 11, 30, 9, 0)
+    assert len(w.tick()) == 1                           # still broken tomorrow: once more
+    trouble["what"] = ""
+    day["now"] = datetime(2026, 12, 1, 9, 0)
+    assert w.tick() == []

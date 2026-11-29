@@ -199,6 +199,8 @@ class Agent:
         self._key: str | None = None
         self._key_checked_at: float | None = None
         self._disabled_reason: str | None = None
+        #: why the last request failed, in words for `nova-hub doctor` ("" = fine)
+        self.trouble = ""
         self._hard_until = 0.0   # a short follow-up to a hard question stays on the stronger model
         from nova.brain.aliases import EmailAliases
 
@@ -373,10 +375,14 @@ class Agent:
                 if status in (401, 403):
                     self._key = None  # re-read later; maybe he fixes it
                     self._key_checked_at = self._clock()
+                    self.trouble = "the Claude API key was refused (run: nova-hub apikey)"
+                elif getattr(self, "_spend", None) is not None and not self._spend.allowed():
+                    self.trouble = "the Claude API credit is used up for this month"
                 if step == 0:
                     return None  # nothing happened yet: let the router try
                 break
 
+            self.trouble = ""   # it answered: whatever was wrong is over
             if self._spend is not None:
                 self._spend.record(model, reply.get("usage"))
             blocks = reply.get("content") or []

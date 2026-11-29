@@ -51,10 +51,12 @@ def count_due(text: str) -> tuple[int, int]:
 class Watch:
     def __init__(self, say: Callable[[str], bool], *, facts: Callable[[], dict[str, Any]] | None = None,
                  connectors: Any = None, state_path: Path | None = None, heads_up_hour: int = 8,
-                 clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = datetime.now) -> None:
+                 clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = datetime.now,
+                 brain_trouble: Callable[[], str] | None = None) -> None:
         from nova.hub.hub_skills import facts as hub_facts
 
         self._say = say
+        self._brain_trouble = brain_trouble
         self._facts = facts or hub_facts
         self.connectors = connectors
         self._state_path = state_path
@@ -81,6 +83,7 @@ class Watch:
         sent += self._heat(f)
         sent += self._disk(f)
         sent += self._heads_up()
+        sent += self._brain()
         for text in sent:
             self._say(text)
         return sent
@@ -125,6 +128,25 @@ class Watch:
             self._last_disk = now
             return [f"The hub has only {gb} gigabytes free."]
         return []
+
+    def _brain(self) -> list[str]:
+        """NOVA's main brain stopped answering (a refused key, credit used up): say so once a day.
+        Found 2026-11-29: the key had been refused for days and nothing said so; NOVA just got worse."""
+        if self._brain_trouble is None:
+            return []
+        try:
+            trouble = self._brain_trouble()
+        except Exception:  # noqa: BLE001
+            return []
+        if not trouble:
+            return []
+        today = self._now().strftime("%Y-%m-%d")
+        state = self._state()
+        if state.get("brain_trouble") == today:
+            return []
+        state["brain_trouble"] = today
+        self._save(state)
+        return [f"NOVA is on its backup brain: {trouble}."]
 
     # --- the morning heads-up -----------------------------------------------------------
 

@@ -345,13 +345,14 @@ cmd_doctor() {
   [[ -n "$h" ]] || return 1
   say "Thinking"
   local last; last=$(jq -r '.brain_last // ""' <<<"$h")
-  jq -r '(.brains // [])[] | "\(.name) \(.available)"' <<<"$h" | while read -r name ok; do
-    [[ "$ok" == "true" ]] && good "$name is ready" || bad "$name is not available"
+  jq -r '(.brains // [])[] | "\(.name)\t\(.available)\t\(.trouble // "")"' <<<"$h" | while IFS=$'\t' read -r name ok trouble; do
+    if [[ -n "$trouble" ]]; then bad "$name: $trouble"
+    elif [[ "$ok" == "true" ]]; then good "$name is ready"
+    else bad "$name is not available"; fi
   done
   [[ -n "$last" ]] && echo "   last answer came from: $last"
   say "Connected apps"
-  local apps; apps=$(curl -fsS --max-time 15 -X POST -H 'Content-Type: application/json' --data '{}' \
-                      "http://127.0.0.1:$PORT/v1/connectors" 2>/dev/null | jq -r '(.connectors // [])[] | "\(.name) \(.state)"')
+  local apps; apps=$(jq -r '(.connectors // [])[] | "\(.name) \(.state)"' <<<"$h")
   if [[ -z "$apps" ]]; then
     note "none connected yet: nova-hub connect google  /  nova-hub connect canvas"
   else
