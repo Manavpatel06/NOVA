@@ -499,6 +499,21 @@ def cli(argv: list[str]) -> int:
         print("   Saved. Now sign in each account:  " + "   ".join(f"nova-hub connect signin {k}" for k in accounts))
         return 0
 
+    if cmd == "canvas-feed":
+        from nova.hub import canvas_feed
+
+        print("   Canvas without an access token: NOVA reads your private calendar feed (due dates and events).")
+        print("   In Canvas: Calendar -> \"Calendar Feed\" (bottom right) -> copy the address that ends in .ics")
+        print("   Treat that address like a password: anyone holding it can see your due dates.")
+        url = _secret("Calendar feed address")
+        try:
+            canvas_feed.save(path.parent / "canvas_feed.json", url)
+        except ValueError as exc:
+            print(f"   Nothing saved: {exc}.")
+            return 1
+        print("   Saved. Ask: \"Nova, what's due this week?\"")
+        return 0
+
     if cmd == "canvas":
         url = _ask("Canvas address", "https://canvas.asu.edu")
         print("   Make a token in Canvas: Account -> Settings -> New Access Token")

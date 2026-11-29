@@ -137,3 +137,18 @@ def test_a_brain_in_trouble_is_said_once_a_day():
     trouble["what"] = ""
     day["now"] = datetime(2026, 12, 1, 9, 0)
     assert w.tick() == []
+
+
+def test_the_morning_heads_up_works_from_the_canvas_feed_too(tmp_path):
+    """ASU allows no Canvas access token; the calendar feed still has the due dates (ADR 0038)."""
+    from datetime import datetime
+
+    due = {"n": 3}
+    w, t, said = _watch([{}], canvas_feed_due=lambda days: due["n"], state_path=tmp_path / "w.json",
+                        heads_up_hour=8, now=lambda: datetime(2026, 11, 30, 8, 5))
+    assert w.tick() == ["Canvas: 3 things due in the next 2 days. Ask NOVA \"what's due?\" for details."]
+    assert w.tick() == []                                   # once a day
+    due["n"] = None                                         # the feed can't be read: nothing said, tried again later
+    w2, _, _ = _watch([{}], canvas_feed_due=lambda days: due["n"], state_path=tmp_path / "w2.json",
+                      heads_up_hour=8, now=lambda: datetime(2026, 11, 30, 8, 5))
+    assert w2.tick() == [] and w2.tick() == []

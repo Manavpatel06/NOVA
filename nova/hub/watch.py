@@ -52,11 +52,13 @@ class Watch:
     def __init__(self, say: Callable[[str], bool], *, facts: Callable[[], dict[str, Any]] | None = None,
                  connectors: Any = None, state_path: Path | None = None, heads_up_hour: int = 8,
                  clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = datetime.now,
-                 brain_trouble: Callable[[], str] | None = None) -> None:
+                 brain_trouble: Callable[[], str] | None = None,
+                 canvas_feed_due: Callable[[int], "int | None"] | None = None) -> None:
         from nova.hub.hub_skills import facts as hub_facts
 
         self._say = say
         self._brain_trouble = brain_trouble
+        self._canvas_feed_due = canvas_feed_due    # Canvas by its calendar feed (ADR 0038)
         self._facts = facts or hub_facts
         self.connectors = connectors
         self._state_path = state_path
@@ -169,7 +171,7 @@ class Watch:
             pass
 
     def _heads_up(self) -> list[str]:
-        if self._hour < 0 or self.connectors is None:
+        if self._hour < 0 or (self.connectors is None and self._canvas_feed_due is None):
             return []
         now = self._now()
         today = now.strftime("%Y-%m-%d")
@@ -181,7 +183,17 @@ class Watch:
         except Exception:  # noqa: BLE001
             ready = set()
         if "canvas" not in ready:
-            return []
+            if self._canvas_feed_due is None:
+                return []
+            left = self._canvas_feed_due(HEADS_UP_DAYS)   # the feed has due dates, not what was handed in
+            if left is None:
+                return []                                 # couldn't read it: try again next minute
+            state["heads_up"] = today
+            self._save(state)
+            if left <= 0:
+                return []
+            word = "thing" if left == 1 else "things"
+            return [f"Canvas: {left} {word} due in the next {HEADS_UP_DAYS} days. Ask NOVA \"what's due?\" for details."]
         try:
             text, is_error = self.connectors.call("canvas", "get_my_upcoming_assignments", {"days": HEADS_UP_DAYS})
         except Exception as exc:  # noqa: BLE001 -- try again next minute

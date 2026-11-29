@@ -52,9 +52,23 @@ def _egress(config, audit: AuditLog | None = None) -> Egress:
     # + Anthropic's API when NOVA thinks with Manav's API credit (ADR 0026)
     hosts = [BARK_HOST, FORECAST_URL.split("/")[2], GEOCODE_URL.split("/")[2], TWILIO_HOST, PLIVO_HOST,
              API_URL.split("/")[2]]
+    # + his school's Canvas, only while a calendar feed is saved (ADR 0038)
+    from nova.hub import canvas_feed
+
+    feed_url = canvas_feed.load(DATA_DIR / "canvas_feed.json")
+    if feed_url:
+        hosts.append(canvas_feed.feed_host(feed_url))
     # Claude's API is called every turn: keep that connection open (ADR 0033)
     return Egress(hosts, audit=audit or _audit(config), redact_terms=config.security.redact_terms,
                   loopback_ports=[config.hub.ollama_port], keep_alive_hosts=[API_URL.split("/")[2]])
+
+
+def _canvas_feed_due(egress: Egress):
+    """How many things are due on Canvas in the next N days, by the calendar feed (None: no feed)."""
+    from nova.hub import canvas_feed
+
+    feed = canvas_feed.Feed(DATA_DIR / "canvas_feed.json", lambda url: egress.fetch(url, timeout=15.0))
+    return feed.due_count if feed.configured() else None
 
 
 def _brain(config, egress: Egress, audit: AuditLog):
@@ -149,6 +163,11 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
 
     local = {"apply_upgrade": hub_apply_upgrade(devices, _restart_soon)}
     holder: dict = {}
+    from nova.hub import canvas_feed
+
+    feed = canvas_feed.Feed(DATA_DIR / "canvas_feed.json", lambda url: egress.fetch(url, timeout=15.0))
+    if feed.configured():      # Canvas by its calendar feed (ADR 0038): the school allows no access token
+        local.update(canvas_feed.make_skill(feed))
     local.update(hub_skills.make(connectors=connectors, devices=devices, restart=_restart_soon,
                                  spend=lambda: getattr(holder.get("a"), "spend", None), vocabulary=vocab))
     assistant = HubAssistant(config, audit=audit, egress=egress, devices=devices, connectors=connectors,
@@ -314,7 +333,8 @@ def serve(config) -> int:
         return ""
 
     watch = Watch(bark.say, connectors=connectors, state_path=DATA_DIR / "watch.json",
-                  heads_up_hour=config.hub.heads_up_hour, brain_trouble=brain_trouble)
+                  heads_up_hour=config.hub.heads_up_hour, brain_trouble=brain_trouble,
+                  canvas_feed_due=_canvas_feed_due(egress))
 
     def watcher() -> None:   # NOVA warns first: power, heat, disk, the morning heads-up
         while True:

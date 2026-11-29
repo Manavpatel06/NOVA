@@ -700,7 +700,7 @@ cmd_connect() {
   [[ "${1:-}" == "signin" ]] && systemctl --user stop nova-hub
   (cd "$NOVA_DIR" && "$PY" -m nova.hub.connectors "$@") || { [[ "${1:-}" == "signin" ]] && systemctl --user start nova-hub; return 1; }
   case "${1:-list}" in
-    google|canvas|add|remove|on|off|signin)
+    google|canvas|canvas-feed|add|remove|on|off|signin)
       systemctl --user restart nova-hub
       good "NOVA restarted with your apps (first start downloads each one: give it a minute)"
       ;;
