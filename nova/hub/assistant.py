@@ -319,6 +319,9 @@ class HubAssistant:
             if dry is not None:
                 dry.append({"skill": spec.name, "params": dict(instant.params), "lane": "instant"})
                 if spec.tier is not Tier.READ:
+                    note = getattr(self.brain, "note", None)
+                    if note is not None:   # so a follow-up in the same check ("a little more") has something to follow
+                        note(text, "Done.")
                     return f"(dry run) {spec.name}"
             try:
                 reply = await spec.invoke(self._ctx(), **instant.params)
