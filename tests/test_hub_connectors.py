@@ -400,3 +400,15 @@ def test_one_account_needs_no_choosing(tmp_path):
         assert '"user_google_email": "me@gmail.com"' in reply.text
     finally:
         c.close()
+
+
+def test_accounts_can_be_typed_with_or_without_labels():
+    from nova.hub.connectors import parse_accounts
+
+    assert parse_accounts("personal=me@gmail.com, school=me@asu.edu") == {"personal": "me@gmail.com", "school": "me@asu.edu"}
+    # just the addresses (what Manav typed on 2026-11-29): labels are worked out
+    assert parse_accounts("me@gmail.com, me@asu.edu") == {"personal": "me@gmail.com", "school": "me@asu.edu"}
+    assert parse_accounts("a@gmail.com; b@gmail.com, c@hydrawav3.com") == \
+        {"personal": "a@gmail.com", "personal2": "b@gmail.com", "hydrawav3": "c@hydrawav3.com"}
+    assert parse_accounts("not an email, =x@y.z9") == {}
+    assert parse_accounts("") == {}

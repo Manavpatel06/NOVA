@@ -205,6 +205,30 @@ def _coerce(value: Any, prop: dict[str, Any]) -> Any:
     return value
 
 
+def parse_accounts(typed: str) -> dict[str, str]:
+    """"personal=you@gmail.com, school=you@asu.edu" -> {label: email}. A bare address gets a
+    label by itself (2026-11-29: Manav typed just the two addresses and nothing was saved):
+    gmail -> personal, a .edu address -> school, anything else -> the first part of its domain."""
+    accounts: dict[str, str] = {}
+    for part in (typed or "").replace(";", ",").split(","):
+        label, eq, email = part.partition("=")
+        if not eq:
+            label, email = "", part
+        label, email = label.strip().lower(), email.strip()
+        if not re.fullmatch(r"[^@\s=,]+@[^@\s=,]+\.[a-z]{2,}", email, re.I):
+            continue
+        if not NAME_RE.fullmatch(label):
+            domain = email.rsplit("@", 1)[1].lower()
+            label = ("personal" if domain in ("gmail.com", "googlemail.com") else
+                     "school" if domain.endswith(".edu") else re.sub(r"[^a-z0-9]", "", domain.split(".")[0])[:12] or "mail")
+        base, n = label, 2
+        while label in accounts:
+            label, n = f"{base}{n}", n + 1
+        if NAME_RE.fullmatch(label):
+            accounts[label] = email
+    return accounts
+
+
 def make_skill(connectors: "Connectors", cname: str, entry: dict[str, Any], tool: dict[str, Any]) -> Any:
     from nova.skills.registry import Reply, SkillSpec
 
@@ -455,15 +479,13 @@ def cli(argv: list[str]) -> int:
         cid = _ask("OAuth client ID")
         secret = _secret("OAuth client secret")
         typed = _ask("Your accounts, like  personal=you@gmail.com, school=you@asu.edu")
-        accounts = {}
-        for part in typed.split(","):
-            label, _, email = part.partition("=")
-            label, email = label.strip().lower(), email.strip()
-            if NAME_RE.fullmatch(label) and re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]{2,}", email, re.I):
-                accounts[label] = email
-        if not cid or not secret or not accounts:
-            print("   Nothing saved (need the client ID, secret and at least one label=email).")
+        accounts = parse_accounts(typed)
+        missing = [what for what, have in (("the client ID", cid), ("the client secret", secret),
+                                           ("at least one email address", accounts)) if not have]
+        if missing:
+            print(f"   Nothing saved: {' and '.join(missing)} didn't come through. Run it again.")
             return 1
+        print("   Accounts: " + ", ".join(f"{label} = {email}" for label, email in accounts.items()))
         raw["google"] = {**PRESETS["google"], "env": {
             "GOOGLE_OAUTH_CLIENT_ID": cid, "GOOGLE_OAUTH_CLIENT_SECRET": secret,
             "OAUTHLIB_INSECURE_TRANSPORT": "1",   # the sign-in comes back to localhost on the hub
