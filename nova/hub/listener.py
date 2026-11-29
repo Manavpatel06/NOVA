@@ -228,7 +228,8 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
                 form = dict(parse_qsl(self._read(length).decode("utf-8"), keep_blank_values=True,
                                       max_num_fields=60))
                 sigs = {h: self.headers.get(h) for h in ("x-twilio-signature", "x-plivo-signature-v3",
-                                                         "x-plivo-signature-v3-nonce")}
+                                                         "x-plivo-signature-v3-nonce",
+                                                         "x-twilio-webhooks-signature-settings")}
                 status, twiml = service.phone_webhook(route, query, form, sigs)
             except Exception as exc:  # noqa: BLE001 -- never a stack trace to the internet
                 _log.error("phone webhook failed (%s)", type(exc).__name__)

@@ -113,6 +113,7 @@ class Phone:
         self._outbound: dict[str, str] = {}      # one-time token -> what NOVA says first
         self._lock = threading.Lock()
         self._plivo = False   # which carrier this request is from (set per webhook / call)
+        self.last: dict[str, Any] | None = None   # see _note
 
     # --- settings -----------------------------------------------------------
 
@@ -164,7 +165,20 @@ class Phone:
             # several active tokens: a comma-separated list of signatures
             return any(hmac.compare_digest(expected, s.strip()) for s in sig.split(","))
         sig = headers.get("x-twilio-signature") or ""
-        return bool(sig) and hmac.compare_digest(twilio_signature(cfg["auth_token"], url, form), sig)
+        if not sig:
+            return False
+        # Twilio signs https URLs on a custom port sometimes with the port and sometimes without
+        # (its own libraries check both: "sig generation on back end is inconsistent")
+        urls = {url, url.replace(f":{FUNNEL_PORT}/", "/", 1)}
+        return any(hmac.compare_digest(twilio_signature(cfg["auth_token"], u, form), sig) for u in urls)
+
+    def _note(self, what: str, **more: Any) -> None:
+        """The last thing that happened on the phone line, for `nova-hub status`
+        and /v1/health: a word and the time -- never a number or what was said."""
+        self.last = {"what": what, "at": int(time.time()), **more}
+
+    def last_event(self) -> dict[str, Any] | None:
+        return dict(self.last) if self.last else None
 
     def webhook(self, route: str, query: str, form: dict[str, str], signature: Any) -> tuple[int, str]:
         """Returns (HTTP status, XML). `signature`: Twilio's header value, or
@@ -175,15 +189,28 @@ class Phone:
             return 404, _twiml("<Reject/>")
         url = f"{self.base_url()}/{route}" + (f"?{query}" if query else "")
         if not self._signed(cfg, url, form, signature):
-            _log.warning("phone: refused a request without the carrier's signature")
+            headers = signature if isinstance(signature, dict) else {}
+            shared_key = bool(headers.get("x-twilio-webhooks-signature-settings"))
+            has_sig = bool(headers.get("x-plivo-signature-v3" if self._plivo else "x-twilio-signature")
+                           if headers else signature)
+            self._note("refused: signature" if has_sig else "refused: unsigned", route=route, shared_key=shared_key)
+            _log.warning("phone: refused a request without the carrier's signature (signature header %s%s)",
+                         "present but wrong" if has_sig else "missing",
+                         "; signed with a shared key, which NOVA doesn't use" if shared_key else "")
             return 403, _twiml(self._reject())
         sid = form.get("CallUUID" if self._plivo else "CallSid", "")
         if not (PLIVO_CALL_RE if self._plivo else CALL_SID_RE).fullmatch(sid):
+            self._note("refused: call id", route=route)
             return 400, _twiml("<Hangup/>")
         parties = {_digits(form.get("From", "")), _digits(form.get("To", ""))}
-        if parties != {_digits(cfg["nova_number"]), _digits(cfg["owner_number"])}:
+        ours = {_digits(cfg["nova_number"]), _digits(cfg["owner_number"])}
+        if parties != ours:
+            self._note("refused: other numbers", route=route,
+                       nova_number_seen=_digits(cfg["nova_number"]) in parties,
+                       your_number_seen=_digits(cfg["owner_number"]) in parties)
             _log.warning("phone: refused a call that isn't between NOVA's number and Manav's")
             return 200, _twiml(self._reject())
+        self._note("ok", route=route)
         if route == "voice":
             return 200, self._answer(sid, query)
         if route == "pin":

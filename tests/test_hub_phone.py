@@ -363,3 +363,34 @@ def test_hub_script_can_finish_phone_setup_from_saved_details():
     text = (ROOT / "hub" / "nova-hub").read_text(encoding="utf-8")
     body = text[text.index("cmd_phone() {"):]
     assert "already saved. Keep them" in body and "phone.json" in body
+
+
+def test_twilio_may_sign_the_address_without_its_port(tmp_path):
+    """First live call, 2026-11-29: Twilio said "we could not reach your server". Twilio signs an https URL on a
+    custom port sometimes with the port and sometimes without (its own libraries check both)."""
+    _settings(tmp_path)
+    form = {"CallSid": CALL, "From": ME, "To": NOVA}
+    no_port = f"https://{NAME}/phone/voice"
+    status, twiml = _phone(tmp_path).webhook("voice", "", form, twilio_signature(TOKEN, no_port, form))
+    assert status == 200 and "PIN" in twiml
+    # still only this hub's address, and only with the right token
+    other = twilio_signature(TOKEN, "https://evil.example/phone/voice", form)
+    assert _phone(tmp_path).webhook("voice", "", form, other)[0] == 403
+    assert _phone(tmp_path).webhook("voice", "", form, twilio_signature("wrong", no_port, form))[0] == 403
+
+
+def test_the_last_thing_on_the_phone_line_is_kept_without_numbers(tmp_path):
+    _settings(tmp_path)
+    phone = _phone(tmp_path)
+    assert phone.last_event() is None
+    phone.webhook("voice", "", {"CallSid": CALL, "From": ME, "To": NOVA}, {"x-twilio-signature": None})
+    assert phone.last_event()["what"] == "refused: unsigned"
+    phone.webhook("voice", "", {"CallSid": CALL, "From": ME, "To": NOVA}, {"x-twilio-signature": "AAAA"})
+    assert phone.last_event()["what"] == "refused: signature"
+    form = {"CallSid": CALL, "From": ME, "To": "+15005550006"}
+    _hook(phone, "voice", form)
+    last = phone.last_event()
+    assert last["what"] == "refused: other numbers" and last["your_number_seen"] and not last["nova_number_seen"]
+    _hook(phone, "voice", {"CallSid": CALL, "From": ME, "To": NOVA})
+    assert phone.last_event()["what"] == "ok"
+    assert not any(ch.isdigit() for ch in str({k: v for k, v in phone.last_event().items() if k != "at"}))

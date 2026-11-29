@@ -270,6 +270,8 @@ class HubService:
         if self.devices is not None:
             out["devices"] = self.devices.status()
         out["phone"] = bool(self.phone is not None and self.phone.configured())
+        if out["phone"] and self.phone.last_event():
+            out["phone_last"] = self.phone.last_event()   # a word and a time, never a number
         spend = getattr(getattr(self.talk, "assistant", None), "spend", None)
         if spend is not None:
             from nova.brain.keys import get_api_key
