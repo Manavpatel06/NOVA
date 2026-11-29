@@ -1,0 +1,304 @@
+"""Background loops (route step 3, ADR 0039): things NOVA does by itself on a
+schedule -- the morning briefing first.
+
+"The products don't make the agent, the loops do." A loop is a time, the days
+it runs, and what to prepare, in one small JSON file (data/loops.json) that
+Manav can also change by voice ("Nova, every weekday at 6 pm tell me what's
+left on my list").
+
+When a loop is due NOVA runs one ordinary turn of its own brain with that
+request, with one difference: **only read-only skills really run** (calendar,
+Canvas, searching mail, weather, the task list). Anything that would change
+something is written down instead of done, exactly like the command check's
+dry run. A loop gathers and prepares; it never acts for him.
+
+What it prepared stays on the hub (data/loop_results.json, 0600). The iPhone
+alert says only that it is ready -- no subjects, names or events go through
+Apple's servers. He hears it by asking: "Nova, brief me".
+
+Checked once a minute on the hub's existing watcher; no scheduler library.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from nova.log import get_logger
+from nova.security.tiers import Tier
+
+_log = get_logger("hub.loops")
+
+LATE_S = 4 * 3600          # a loop missed by more than this (hub was off) waits for tomorrow
+FRESH_S = 6 * 3600         # how long a prepared briefing is still "this morning's"
+MAX_LOOPS = 20
+NAME_RE = re.compile(r"[a-z][a-z0-9 ]{1,30}")
+AT_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+BRIEFING = "morning briefing"
+BRIEFING_WHAT = (
+    "Prepare Manav's morning briefing. Look up, with your tools: today's calendar events on both his accounts; "
+    "what is due on Canvas in the next two days; unread email from the last day that looks important or is from a "
+    "person (who and what about, not the body) on both accounts; today's weather in Tempe; and his open tasks. "
+    "Then write what you will say to him: most urgent first, under 130 words, plain spoken sentences, no lists. "
+    "If a source can't be reached, say so in a few words and carry on.")
+PREFIX = ("[Background loop \"{name}\": Manav is not here right now. Use only tools that look things up; do not "
+          "send, create, change or remember anything. Write what NOVA will say to him when he asks.]\n")
+
+
+def parse_days(days: str) -> set[int] | None:
+    """"daily", "weekdays", "weekends", "mon,wed,fri" -> weekday numbers (Mon=0); None if not understood."""
+    d = (days or "daily").strip().lower()
+    if d in ("daily", "every day", "everyday", "all"):
+        return set(range(7))
+    if d in ("weekdays", "weekday"):
+        return set(range(5))
+    if d in ("weekends", "weekend"):
+        return {5, 6}
+    out = set()
+    for part in re.split(r"[,\s]+", d):
+        if part[:3] in DAY_NAMES:
+            out.add(DAY_NAMES.index(part[:3]))
+        elif part:
+            return None
+    return out or None
+
+
+def parse_at(at: str) -> str | None:
+    """"8", "8:30", "6 pm", "18:05" -> "HH:MM"; None if not a time."""
+    m = re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\s*", (at or "").lower())
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2) or 0)
+    if m.group(3):
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if m.group(3).startswith("p") else 0)
+    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
+
+
+class Loops:
+    def __init__(self, path: Path, results_path: Path, *, run: Callable[[str, str], str],
+                 notify: Callable[[str], Any] | None = None, now: Callable[[], datetime] = datetime.now) -> None:
+        self.path = Path(path)
+        self.results_path = Path(results_path)
+        self._run = run
+        self._notify = notify
+        self._now = now
+        self._lock = threading.Lock()
+        self._busy = False
+
+    # --- the list ----------------------------------------------------------------------
+
+    def all(self) -> dict[str, dict[str, Any]]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            return {}
+        out = {}
+        for name, e in data.items():
+            if (isinstance(e, dict) and NAME_RE.fullmatch(str(name)) and AT_RE.fullmatch(str(e.get("at", "")))
+                    and parse_days(str(e.get("days", "daily"))) and isinstance(e.get("what"), str) and e["what"].strip()):
+                out[name] = {"at": e["at"], "days": str(e.get("days", "daily")), "what": e["what"][:1200],
+                             "on": e.get("on", True) is not False}
+        return out
+
+    def _save(self, loops: dict[str, dict[str, Any]]) -> None:
+        self._write(self.path, loops)
+
+    @staticmethod
+    def _write(path: Path, data: Any) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1)
+
+    def ensure_briefing(self, hour: int) -> None:
+        """The morning briefing exists from the first start (he can move or stop it by voice)."""
+        with self._lock:
+            loops = self.all()
+            if BRIEFING not in loops and not self.path.exists():
+                loops[BRIEFING] = {"at": f"{max(0, min(hour, 23)):02d}:00", "days": "daily", "what": BRIEFING_WHAT, "on": True}
+                self._save(loops)
+
+    def add(self, name: str, at: str, days: str, what: str) -> dict[str, Any]:
+        name = " ".join((name or "").lower().split())
+        when = parse_at(at)
+        if not NAME_RE.fullmatch(name):
+            raise ValueError("give it a short name in plain words")
+        if when is None:
+            raise ValueError("I need a time like 8, 8:30 or 6 pm")
+        if parse_days(days) is None:
+            raise ValueError("the days are daily, weekdays, weekends, or names like mon,wed,fri")
+        what = " ".join((what or "").split())
+        if name == BRIEFING and not what:
+            what = BRIEFING_WHAT
+        if len(what) < 5:
+            raise ValueError("say what to prepare")
+        with self._lock:
+            loops = self.all()
+            if name not in loops and len(loops) >= MAX_LOOPS:
+                raise ValueError("that's as many as I keep; remove one first")
+            loops[name] = {"at": when, "days": (days or "daily").strip().lower(), "what": what[:1200], "on": True}
+            self._save(loops)
+            return loops[name]
+
+    def remove(self, name: str) -> bool:
+        name = " ".join((name or "").lower().split())
+        with self._lock:
+            loops = self.all()
+            if name not in loops:
+                return False
+            if name == BRIEFING:
+                loops[name]["on"] = False     # stopped, not lost: "Nova, brief me every day at 8" turns it back on
+            else:
+                del loops[name]
+            self._save(loops)
+            return True
+
+    # --- what they prepared ------------------------------------------------------------
+
+    def _results(self) -> dict[str, dict[str, Any]]:
+        try:
+            data = json.loads(self.results_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def latest(self, name: str) -> tuple[str, float] | None:
+        r = self._results().get(name)
+        if isinstance(r, dict) and isinstance(r.get("text"), str) and r["text"]:
+            return r["text"], float(r.get("at", 0))
+        return None
+
+    def prepare(self, name: str) -> str:
+        """Run one loop now and keep what it prepared."""
+        loop = self.all().get(name)
+        if loop is None:
+            raise LookupError(name)
+        text = (self._run(name, PREFIX.format(name=name) + loop["what"]) or "").strip()
+        if not text:
+            raise RuntimeError("nothing came back")
+        with self._lock:
+            results = self._results()
+            results[name] = {"text": text[:4000], "at": time.time(), "day": self._now().strftime("%Y-%m-%d")}
+            self._write(self.results_path, results)
+        return text
+
+    # --- once a minute -----------------------------------------------------------------
+
+    def due(self) -> list[str]:
+        now = self._now()
+        today = now.strftime("%Y-%m-%d")
+        results = self._results()
+        out = []
+        for name, loop in self.all().items():
+            if not loop["on"] or now.weekday() not in (parse_days(loop["days"]) or set()):
+                continue
+            hour, minute = map(int, loop["at"].split(":"))
+            start = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if start <= now < start + timedelta(seconds=LATE_S) and results.get(name, {}).get("day") != today:
+                out.append(name)
+        return out
+
+    def tick(self) -> list[str]:
+        if self._busy:
+            return []
+        self._busy = True
+        ran = []
+        try:
+            for name in self.due():
+                try:
+                    self.prepare(name)
+                except Exception as exc:  # noqa: BLE001 -- tried again next minute, for up to LATE_S
+                    _log.warning("Loop %s couldn't finish (%s)", name, type(exc).__name__)
+                    continue
+                ran.append(name)
+                if self._notify is not None:
+                    ask = "brief me" if name == BRIEFING else f"what did {name} find"
+                    self._notify(f"Your {name} is ready. Say: Nova, {ask}.")
+        finally:
+            self._busy = False
+        return ran
+
+
+class LoopChannel:
+    """Who a loop's turn is "talking to": nobody. Read-only skills run; anything else is only
+    written down (the same switch the command check uses); a question gets no answer."""
+
+    def __init__(self, loop_name: str) -> None:
+        from nova.security.tiers import ArmedBy
+
+        self.name = "a background loop"
+        self.armed_by = ArmedBy.VOICE
+        self.dry_run: list[dict[str, Any]] = []
+        self.dry_key = f"loop:{loop_name}:{time.time()}"     # its own empty conversation every time
+
+    async def ask(self, prompt: str) -> "str | None":
+        return None
+
+
+def make_skills(loops: Loops) -> dict[str, Any]:
+    from nova.skills.registry import Reply, SkillSpec
+
+    async def briefing(ctx, name: str = ""):
+        name = " ".join((name or BRIEFING).lower().split())
+        if name not in loops.all():
+            return Reply(text=f"I don't have a loop called {name}.", success=False)
+        got = loops.latest(name)
+        if got is not None and time.time() - got[1] < FRESH_S:
+            return Reply(text=got[0])
+        # nothing prepared yet today (asked before its time, or the hub was off): NOVA is already in
+        # a turn, so it gathers it itself right now instead of starting a second one
+        return Reply(text="Nothing is prepared yet today. Put it together now with your look-up tools and say it: "
+                          + loops.all()[name]["what"])
+
+    async def add_loop(ctx, name: str, time: str, what: str = "", days: str = "daily"):
+        try:
+            loop = loops.add(name, time, days, what)
+        except ValueError as exc:
+            return Reply(text=f"I couldn't set that up: {exc}.", success=False)
+        return Reply(text=f"Okay: {name}, {loop['days']} at {loop['at']}. I'll tell your iPhone when it's ready.")
+
+    async def list_loops(ctx):
+        every = loops.all()
+        if not every:
+            return Reply(text="Nothing is scheduled.")
+        return Reply(text="Scheduled: " + "; ".join(
+            f"{n}, {e['days']} at {e['at']}" + ("" if e["on"] else " (stopped)") for n, e in every.items()) + ".")
+
+    async def remove_loop(ctx, name: str):
+        if not loops.remove(name):
+            return Reply(text=f"I don't have a loop called {name}.", success=False)
+        return Reply(text=f"Stopped {name}.")
+
+    return {
+        "briefing": SkillSpec(
+            name="briefing", tier=Tier.READ, examples=("brief me", "good morning", "what's my morning briefing"),
+            description="What a background loop prepared, read out: by default this morning's briefing (calendar, "
+                        "Canvas, important email, weather, tasks). Optional parameter: name (str) of another loop. "
+                        "Say its text as it is; do not look things up again.",
+            trusts_input=False, handler=briefing, untrusted_output=True),
+        "add_loop": SkillSpec(
+            name="add_loop", tier=Tier.ACT,
+            examples=("every weekday at 6 pm tell me what's left on my list", "move my morning briefing to 7:30"),
+            description="Schedule something NOVA prepares by itself and tells Manav is ready. Parameters: name (str, "
+                        "short, e.g. 'evening wrap'; 'morning briefing' changes the briefing), time (str: 8, 8:30, "
+                        "6 pm), what (str: what to look up and say; not needed for the morning briefing), days (str: "
+                        "daily, weekdays, weekends or mon,wed,fri). Loops only look things up; they never send or change.",
+            trusts_input=False, handler=add_loop, confirm_phrase="schedule {name} at {time}"),
+        "list_loops": SkillSpec(
+            name="list_loops", tier=Tier.READ, examples=("what do you do by yourself", "what's scheduled"),
+            description="The things NOVA prepares by itself on a schedule.", trusts_input=False, handler=list_loops),
+        "remove_loop": SkillSpec(
+            name="remove_loop", tier=Tier.ACT, examples=("stop the evening wrap", "stop my morning briefing"),
+            description="Stop a scheduled loop. Parameter: name (str).",
+            trusts_input=False, handler=remove_loop, confirm_phrase="stop {name}"),
+    }

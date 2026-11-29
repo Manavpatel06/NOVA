@@ -141,7 +141,7 @@ def _connectors():
     return c
 
 
-def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, connectors=None):
+def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, connectors=None, notify=None):
     """NOVA itself, on the hub (ADR 0023/0024): the assistant behind the talk
     page, the laptop link and the hub's own mic."""
     if not config.hub.assistant:
@@ -170,6 +170,26 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
         local.update(canvas_feed.make_skill(feed))
     local.update(hub_skills.make(connectors=connectors, devices=devices, restart=_restart_soon,
                                  spend=lambda: getattr(holder.get("a"), "spend", None), vocabulary=vocab))
+    # route step 3 (ADR 0039): one task list, and loops NOVA runs by itself (the morning briefing)
+    import asyncio
+
+    from nova import MEMORY_DIR
+    from nova.hub import loops as loops_mod
+    from nova.hub import tasks as tasks_mod
+
+    local.update(tasks_mod.make_skills(tasks_mod.Tasks(MEMORY_DIR / "tasks.txt")))
+
+    def run_loop(name: str, request: str) -> str:
+        if "talk" not in holder:
+            raise RuntimeError("NOVA isn't ready yet")
+        turn = holder["a"].turn(request, loops_mod.LoopChannel(name))
+        return asyncio.run_coroutine_threadsafe(turn, holder["talk"]._loop).result(240)
+
+    loops = loops_mod.Loops(DATA_DIR / "loops.json", DATA_DIR / "loop_results.json", run=run_loop,
+                            notify=notify)
+    if config.hub.heads_up_hour >= 0:
+        loops.ensure_briefing(config.hub.heads_up_hour)
+    local.update(loops_mod.make_skills(loops))
     assistant = HubAssistant(config, audit=audit, egress=egress, devices=devices, connectors=connectors,
                              local_skills=local)
     holder["a"] = assistant
@@ -179,6 +199,8 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
 
         judge = Judge(config, egress, spend=lambda: getattr(assistant, "spend", None))
     talk = Talk(assistant, voice, face, judge)
+    holder["talk"] = talk
+    talk.loops = loops
     talk.warm_up()
     return talk
 
@@ -292,7 +314,7 @@ def serve(config) -> int:
     face = Face()
     face.devices = devices
     connectors = _connectors() if config.hub.assistant else None
-    talk = _talk(config, egress, audit, devices, face, connectors)
+    talk = _talk(config, egress, audit, devices, face, connectors, notify=bark.say)
     phone = None
     if talk is not None:
         from nova.hub.phone import Phone
@@ -332,8 +354,11 @@ def serve(config) -> int:
                 return b.trouble
         return ""
 
+    # the morning briefing loop (ADR 0039) replaces the Canvas count: one alert in the morning, not two
+    briefing_on = bool(getattr(talk, "loops", None) is not None
+                       and talk.loops.all().get("morning briefing", {}).get("on"))
     watch = Watch(bark.say, connectors=connectors, state_path=DATA_DIR / "watch.json",
-                  heads_up_hour=config.hub.heads_up_hour, brain_trouble=brain_trouble,
+                  heads_up_hour=-1 if briefing_on else config.hub.heads_up_hour, brain_trouble=brain_trouble,
                   canvas_feed_due=_canvas_feed_due(egress))
 
     def watcher() -> None:   # NOVA warns first: power, heat, disk, the morning heads-up
@@ -343,6 +368,17 @@ def serve(config) -> int:
                 watch.tick()
             except Exception as exc:  # noqa: BLE001
                 _log.error("watch tick failed (%s)", type(exc).__name__)
+
+    def looper() -> None:    # its own thread: a loop's turn can take a minute and must not hold up the warnings
+        loops = getattr(talk, "loops", None)
+        while loops is not None:
+            time.sleep(60)
+            try:
+                loops.tick()
+            except Exception as exc:  # noqa: BLE001
+                _log.error("loop tick failed (%s)", type(exc).__name__)
+
+    threading.Thread(target=looper, name="loops", daemon=True).start()
 
     threading.Thread(target=watcher, name="watch", daemon=True).start()
     server = make_server(service, config.hub.port)

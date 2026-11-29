@@ -511,3 +511,16 @@ async def test_a_long_session_brain_starts_fresh_when_the_way_of_talking_changes
     assert brain.forgot == 1                    # moved to the laptop: a fresh session
     await a.turn("and one more about cats", laptop)
     assert brain.forgot == 1
+
+
+async def test_a_background_loop_looks_things_up_but_never_acts(tmp_path, local_service):
+    """Route step 3: a loop gathers and prepares. A reminder it tries to set is written down, not set."""
+    from nova.hub.loops import LoopChannel
+
+    brain = _Brain(calls=[("time", {}), ("remind_me", {"text": "call mom", "when": "7pm"})], answer="Briefing text.")
+    a = _assistant(tmp_path, brain)
+    ch = LoopChannel("morning briefing")
+    assert await a.turn("prepare the morning briefing", ch) == "Briefing text."
+    assert brain.results[0][1] is True and "It's" in brain.results[0][0]           # looked up for real
+    assert "dry run" in brain.results[1][0] and local_service.calls == []           # nothing was set
+    assert [c["skill"] for c in ch.dry_run] == ["time", "remind_me"]

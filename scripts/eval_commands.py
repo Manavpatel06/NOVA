@@ -60,6 +60,13 @@ CASES = [
     ("what can you do", {"capabilities", ANSWER}, {}),
     ("what's due on canvas this week", {"canvas_get_my_upcoming_assignments", "canvas_get_my_todo_items",
                                         "canvas_list_assignments", "canvas_due"}, {}),   # canvas_due: the feed (ADR 0038)
+    # route step 3 (ADR 0039): the task list and loops
+    ("add buy milk to my list", {"add_task"}, {"add_task": ("task", "milk")}),
+    ("put call the bank on my tasks for tomorrow", {"add_task"}, {"add_task": ("due", "tomorrow")}),
+    ("what's left on my list", {"list_tasks"}, {}),
+    ("I finished the report, tick it off", {"finish_task"}, {}),
+    ("brief me", {"briefing"}, {}),
+    ("every weekday at 6 pm tell me what's left on my list", {"add_loop"}, {"add_loop": ("time", "6")}),
     ("check my school email for anything from my professor", {"google_search_gmail_messages"}, {}),
     ("what's on my calendar tomorrow", {"google_get_events"}, {}),
     ("tell me a joke", {ANSWER}, {}),
