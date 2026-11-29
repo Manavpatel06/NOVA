@@ -370,6 +370,20 @@ def phone_setup(config) -> int:
     return 0
 
 
+def phone_address(config) -> int:
+    """`nova-hub phone`, last step: make sure Twilio settings have an address
+    key, then say where to copy the address from (it is not printed here in
+    full: it is shown on the owner-only page /phone-setup)."""
+    from nova.hub.phone import ensure_url_key
+
+    path = DATA_DIR / "phone.json"
+    if not path.exists():
+        print("The phone isn't set up yet.")
+        return 1
+    print("new-key" if ensure_url_key(path) else "ok")
+    return 0
+
+
 def apikey_setup(config) -> int:
     """`nova-hub apikey`: the key arrives on stdin (never argv), is saved 0600,
     then proven with one tiny request."""
@@ -388,10 +402,10 @@ def apikey_setup(config) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nova.hub")
-    parser.add_argument("command", choices=["serve", "selftest", "ping", "phone-setup", "apikey-setup"])
+    parser.add_argument("command", choices=["serve", "selftest", "ping", "phone-setup", "phone-address", "apikey-setup"])
     args = parser.parse_args(argv)
     config = load_config()
-    return {"serve": serve, "selftest": selftest, "ping": ping, "phone-setup": phone_setup,
+    return {"serve": serve, "selftest": selftest, "ping": ping, "phone-setup": phone_setup, "phone-address": phone_address,
             "apikey-setup": apikey_setup}[args.command](config)
 
 

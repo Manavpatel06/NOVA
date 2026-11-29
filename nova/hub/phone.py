@@ -87,6 +87,11 @@ def plivo_signature(token: str, url: str, form: dict[str, str], nonce: str) -> s
     return base64.b64encode(hmac.new(token.encode(), payload.encode(), hashlib.sha256).digest()).decode()
 
 
+def _query(query: str) -> dict[str, str]:
+    """name=value&name=value (the listener only lets letters, digits, _ and - through)."""
+    return dict(part.split("=", 1) for part in (query or "").split("&") if "=" in part)
+
+
 def _digits(number: str) -> str:
     return re.sub(r"[^0-9]", "", number or "")
 
@@ -154,6 +159,21 @@ class Phone:
     def base_url(self) -> str:
         return f"https://{self._hub_name()}:{FUNNEL_PORT}/phone"
 
+    def _u(self, route: str, extra: str = "") -> str:
+        """One of NOVA's phone addresses. With an address key (see ADDRESS KEY
+        below) every address NOVA hands the carrier carries it."""
+        key = (self.settings() or {}).get("url_key") or ""
+        query = "&".join(q for q in (f"k={key}" if key and not self._plivo else "", extra) if q)
+        return f"{self.base_url()}/{route}" + (f"?{query}" if query else "")
+
+    def webhook_address(self) -> str | None:
+        """What goes into the carrier's console as the address for incoming calls."""
+        cfg = self.settings()
+        if cfg is None:
+            return None
+        self._plivo = self.provider(cfg) == "plivo"
+        return self._u("voice")
+
     # --- webhooks (public, via Funnel) ------------------------------------------
 
     def _signed(self, cfg: dict[str, str], url: str, form: dict[str, str], signature: Any) -> bool:
@@ -168,7 +188,15 @@ class Phone:
             return any(hmac.compare_digest(expected, s.strip()) for s in sig.split(","))
         sig = headers.get("x-twilio-signature") or ""
         if not sig:
-            return False
+            # ADDRESS KEY (2026-11-29): Twilio's trial accounts fetch call instructions through a
+            # service that does not sign its requests (the first live calls arrived with no
+            # X-Twilio-Signature at all, while the end-of-call notice was signed). For those, the
+            # proof is a long random key in the address itself, known only to this hub and to
+            # Twilio (it is in the address Manav pastes into Twilio, and in the addresses NOVA
+            # hands Twilio over TLS). A request that does carry a signature must still verify.
+            key = cfg.get("url_key") or ""
+            given = _query(url.partition("?")[2]).get("k", "")
+            return len(key) >= 24 and hmac.compare_digest(key.encode(), given.encode())
         # Twilio signs https URLs on a custom port sometimes with the port and sometimes without
         # (its own libraries check both: "sig generation on back end is inconsistent")
         urls = {url, url.replace(f":{FUNNEL_PORT}/", "/", 1)}
@@ -203,7 +231,9 @@ class Phone:
             shared_key = bool(headers.get("x-twilio-webhooks-signature-settings"))
             has_sig = bool(headers.get("x-plivo-signature-v3" if self._plivo else "x-twilio-signature")
                            if headers else signature)
-            self._note("refused: signature" if has_sig else "refused: unsigned", route=route, shared_key=shared_key)
+            self._note("refused: signature" if has_sig else "refused: unsigned", route=route, shared_key=shared_key,
+                       key_set=bool(cfg.get("url_key")), key_given="k=" in (query or ""),
+                       headers=str(headers.get("_names") or "")[:500], fields=",".join(sorted(form))[:400])
             _log.warning("phone: refused a request without the carrier's signature (signature header %s%s)",
                          "present but wrong" if has_sig else "missing",
                          "; signed with a shared key, which NOVA doesn't use" if shared_key else "")
@@ -247,10 +277,10 @@ class Phone:
         if self._clock() < self._locked_until:
             return _twiml(self._say("NOVA isn't taking calls right now."), "<Hangup/>")
         first = ""
-        m = re.fullmatch(r"msg=([A-Za-z0-9_-]{16,40})", query or "")
+        m = re.fullmatch(r"[A-Za-z0-9_-]{16,40}", _query(query).get("msg", ""))
         if m:
             with self._lock:
-                first = self._outbound.pop(m.group(1), "")
+                first = self._outbound.pop(m.group(0), "")
         intro = self._say(first) if first else self._say("NOVA here.")
         return _twiml(intro, self._gather_pin(self._say("Enter your PIN to talk.")))
 
@@ -280,7 +310,7 @@ class Phone:
         return since is not None and self._clock() - since < CALL_TTL_S
 
     def _gather_pin(self, prompt: str = "") -> str:
-        action = quoteattr(self.base_url() + "/pin")
+        action = quoteattr(self._u("pin"))
         if self._plivo:
             return (f'<GetInput action={action} method="POST" inputType="dtmf" numDigits="6" '
                     f'executionTimeout="15" redirect="true">{prompt}</GetInput>' + self._say("Goodbye.") + "<Hangup/>")
@@ -288,7 +318,7 @@ class Phone:
                 f"{prompt}</Gather>" + self._say("Goodbye.") + "<Hangup/>")
 
     def _listen(self, prompt: str = "") -> str:
-        action = quoteattr(self.base_url() + "/heard")
+        action = quoteattr(self._u("heard"))
         if self._plivo:
             return (f'<GetInput action={action} method="POST" inputType="speech" speechEndTimeout="auto" '
                     f'language="en-US" executionTimeout="30" redirect="true">{prompt}</GetInput>')
@@ -304,7 +334,7 @@ class Phone:
     def _reply(self, words: str | None, awaiting: bool) -> str:
         if words is None:  # still thinking
             return _twiml(self._say("One moment."), self._pause(),
-                          f"<Redirect method=\"POST\">{escape(self.base_url() + '/wait')}</Redirect>")
+                          f"<Redirect method=\"POST\">{escape(self._u('wait'))}</Redirect>")
         return _twiml(self._gather_speech(self._say(words)))
 
     # --- NOVA calls Manav ----------------------------------------------------------
@@ -330,8 +360,8 @@ class Phone:
         url = f"https://{API_HOST}/2010-04-01/Accounts/{cfg['account_sid']}/Calls.json"
         out = self._egress.post_form(url, {
             "To": cfg["owner_number"], "From": cfg["nova_number"],
-            "Url": f"{self.base_url()}/voice?msg={token}",
-            "StatusCallback": f"{self.base_url()}/status",
+            "Url": self._u("voice", f"msg={token}"),
+            "StatusCallback": self._u("status"),
         }, headers={"authorization": f"Basic {auth}"}, timeout=20.0)
         return {"ok": True, "status": str(out.get("status", "queued"))[:20]}
 
@@ -361,6 +391,25 @@ def write_settings(path: Path, *, account_sid: str, auth_token: str, nova_number
     salt = secrets.token_hex(16)
     data = {"provider": provider, "account_sid": account_sid, "auth_token": auth_token, "nova_number": nova_number,
             "owner_number": owner_number, "pin_salt": salt, "pin_hash": hash_pin(pin, salt)}
+    if provider == "twilio":
+        data["url_key"] = secrets.token_urlsafe(24)   # see ADDRESS KEY in Phone._signed
+    _save(path, data)
+
+
+def ensure_url_key(path: Path) -> bool:
+    """Give saved Twilio settings an address key if they have none. True if one was added."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("provider") == "plivo" or len(str(data.get("url_key") or "")) >= 24:
+        return False
+    data["url_key"] = secrets.token_urlsafe(24)
+    _save(Path(path), data)
+    return True
+
+
+def _save(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:

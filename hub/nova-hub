@@ -471,9 +471,22 @@ HOW
   else
     bad "the phone route answered $code instead of 403 -- tell Claude this number"
   fi
+  # Twilio's trial accounts don't sign their requests, so the address carries a
+  # long secret key instead (nova/hub/phone.py, ADDRESS KEY). Made here if missing.
+  "$PY" -m nova.hub phone-address >/dev/null 2>&1
   systemctl --user restart nova-hub.service
   name=$(ts_name)
   echo
+  if [[ "$provider" == "twilio" ]]; then
+    echo "   Last step: give Twilio NOVA's address. It has a secret key in it, so copy it, don't type it:"
+    echo "     on your laptop open   https://$name/phone-setup   and press Copy"
+    echo "   Then paste it in Twilio (HTTP POST) and Save:"
+    echo "     trial account:  Home -> Make a voice call -> Receive a call -> Custom -> Webhook URL"
+    echo "     paid account:   Phone Numbers -> your NOVA number -> Voice configuration -> A call comes in -> Webhook"
+    echo "   Then call your NOVA number from your phone, type your PIN, and talk."
+    echo "   NOVA can call you too: \"Nova, call me\" or \"Nova, call me at 7 to wake me up\"."
+    return 0
+  fi
   if [[ "$provider" == "plivo" ]]; then
     echo "   Last step, in Plivo: Voice -> Applications -> Add New Application:"
     echo "     Answer URL  ->  https://$name:8443/phone/voice   (POST)"

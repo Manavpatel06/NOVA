@@ -39,7 +39,7 @@ _log = get_logger("hub.listener")
 
 BIND_HOST = "127.0.0.1"
 FUNNEL_HEADER = "Tailscale-Funnel-Request"
-PHONE_ROUTE = re.compile(r"/v1/phone/(voice|pin|heard|wait|status)(?:\?([A-Za-z0-9=_&-]{0,80}))?")
+PHONE_ROUTE = re.compile(r"/v1/phone/(voice|pin|heard|wait|status)(?:\?([A-Za-z0-9=_&-]{0,200}))?")
 MAX_FORM = 16_000
 TALK_PAGE = Path(__file__).with_name("talk.html")
 FACE_PAGE = Path(__file__).with_name("face.html")
@@ -92,7 +92,10 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
                     "type": re.sub(r"[^a-z/+.-]", "", (h.get("content-type") or "").split(";")[0].lower())[:40],
                     "length": bool(h.get("content-length")),
                     "chunked": "chunked" in (h.get("transfer-encoding") or "").lower(),
-                    "path": re.sub(r"[0-9]", "#", re.sub(r"[^A-Za-z0-9/_?=&.-]", "~", self.path))[:60],
+                    # the path without its query (an address key may be in there), then the query's names only
+                    "path": re.sub(r"[^A-Za-z0-9/_.-]", "~", self.path.partition("?")[0])[:60],
+                    "query": ",".join(sorted(re.sub(r"[^A-Za-z0-9_-]", "~", q.partition("=")[0])[:20]
+                                             for q in self.path.partition("?")[2].split("&") if q))[:120],
                     "signed": bool(h.get("x-twilio-signature") or h.get("x-plivo-signature-v3"))}
 
         def _drain(self) -> None:
@@ -179,6 +182,34 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
             return (self.headers.get(OWNER_HEADER) is None and self.headers.get(FUNNEL_HEADER) is None
                     and (self.headers.get("host") or "").strip().lower() == f"127.0.0.1:{port_bound}")
 
+        def _send_phone_setup(self) -> None:
+            from html import escape as esc
+
+            address = service.phone_address()
+            if not address:
+                self._send(HTTPStatus.NOT_FOUND, {"error": "the phone isn't set up: run nova-hub phone on the hub"})
+                return
+            page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                    "<title>NOVA phone address</title><body style='font:16px system-ui;max-width:720px;margin:40px auto;"
+                    "padding:0 16px;background:#111;color:#eee'><h2>NOVA's phone address</h2>"
+                    "<p>Paste this into your phone carrier as the address for incoming calls (HTTP POST). "
+                    "Treat it like a password: don't share it or post it.</p>"
+                    f"<input id=a readonly value='{esc(address, quote=True)}' style='width:100%;padding:10px;"
+                    "font:14px monospace;background:#222;color:#eee;border:1px solid #555;border-radius:6px'>"
+                    "<p><button onclick=\"navigator.clipboard.writeText(document.getElementById('a').value);"
+                    "this.textContent='Copied'\" style='padding:10px 18px;font-size:16px'>Copy</button></p>"
+                    "<p>Twilio trial: Home &rarr; Make a voice call &rarr; Receive a call &rarr; Custom &rarr; "
+                    "Webhook URL &rarr; POST &rarr; Save.<br>Twilio paid: Phone Numbers &rarr; your number &rarr; "
+                    "Voice configuration &rarr; A call comes in &rarr; Webhook.</p></body>").encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("cache-control", "no-store")
+            self.send_header("referrer-policy", "no-referrer")
+            self.send_header("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
+            self.send_header("content-length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+
         def _send_talk_page(self, page: Path = TALK_PAGE) -> None:
             nonce = secrets.token_urlsafe(18)
             data = page.read_text(encoding="utf-8").replace("__NONCE__", nonce).encode("utf-8")
@@ -205,6 +236,10 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
             if self.path in ("/talk", "/"):
                 if self._owner_only():
                     self._send_talk_page()
+                return
+            if self.path == "/phone-setup":   # the address to paste into the carrier's console (owner only)
+                if self._owner_only():
+                    self._send_phone_setup()
                 return
             if self.path in ("/face", "/v1/face/state"):
                 if self._cross_site():
@@ -270,6 +305,7 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
                 sigs = {h: self.headers.get(h) for h in ("x-twilio-signature", "x-plivo-signature-v3",
                                                          "x-plivo-signature-v3-nonce",
                                                          "x-twilio-webhooks-signature-settings")}
+                sigs["_names"] = ",".join(sorted(re.sub(r"[^a-z0-9-]", "", k.lower())[:40] for k in self.headers.keys()))
                 status, twiml = service.phone_webhook(route, query, form, sigs)
             except Exception as exc:  # noqa: BLE001 -- never a stack trace to the internet
                 _log.error("phone webhook failed (%s)", type(exc).__name__)

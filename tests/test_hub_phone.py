@@ -436,6 +436,106 @@ def test_what_the_phone_line_turned_away_is_kept_as_shapes_only(hub):
     assert [e["what"] for e in seen] == ["refused: bad request", "refused: unknown address", "refused: GET",
                                          "refused: signature"]
     assert seen[0]["type"] == "application/json" and seen[0]["method"] == "POST" and seen[0]["length"] is True
-    assert seen[1]["path"] == "/v#/phone/voice?CallSid=CA###&x=~#B"
+    assert seen[1]["path"] == "/v1/phone/voice" and seen[1]["query"] == "CallSid,x"   # names, never values
     text = json.dumps([{k: v for k, v in e.items() if k != "at"} for e in seen])
     assert "4805550" not in text and ME not in text and NOVA not in text
+
+
+# --- the address key (Twilio trial accounts don't sign their requests) ------------------
+
+def _key(tmp_path):
+    return json.loads((tmp_path / "phone.json").read_text())["url_key"]
+
+
+def test_an_unsigned_request_needs_the_address_key(tmp_path):
+    """First live calls, 2026-11-29: Twilio's trial fetched /voice with no X-Twilio-Signature at all (403, and
+    the caller heard "we could not reach your server"), while its end-of-call notice was signed."""
+    _settings(tmp_path)
+    key = _key(tmp_path)
+    assert len(key) >= 32
+    form = {"CallSid": CALL, "From": ME, "To": NOVA}
+    unsigned = {"x-twilio-signature": None}
+    phone = _phone(tmp_path)
+    status, twiml = phone.webhook("voice", f"k={key}", form, unsigned)
+    assert status == 200 and "PIN" in twiml
+    assert phone.webhook("voice", "", form, unsigned)[0] == 403
+    assert phone.webhook("voice", "k=" + "A" * len(key), form, unsigned)[0] == 403
+    assert phone.webhook("voice", f"k={key[:-1]}", form, unsigned)[0] == 403
+    # a request that does carry a signature must verify: the key doesn't rescue a forged one
+    assert phone.webhook("voice", f"k={key}", form, {"x-twilio-signature": "AAAA"})[0] == 403
+    # and a properly signed one works with the key in its address (paid accounts)
+    url = f"{BASE}/voice?k={key}"
+    assert phone.webhook("voice", f"k={key}", form, twilio_signature(TOKEN, url, form))[0] == 200
+
+
+def test_without_a_key_on_file_unsigned_requests_stay_refused(tmp_path):
+    _settings(tmp_path)
+    path = tmp_path / "phone.json"
+    data = json.loads(path.read_text())
+    data.pop("url_key")
+    path.write_text(json.dumps(data))
+    form = {"CallSid": CALL, "From": ME, "To": NOVA}
+    for query in ("", "k=", "k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"):
+        assert _phone(tmp_path).webhook("voice", query, form, {"x-twilio-signature": None})[0] == 403
+
+
+def test_every_address_nova_hands_twilio_carries_the_key(tmp_path):
+    _settings(tmp_path)
+    key = _key(tmp_path)
+    phone = _phone(tmp_path)
+    assert phone.webhook_address() == f"{BASE}/voice?k={key}"
+    _, twiml = phone.webhook("voice", f"k={key}", {"CallSid": CALL, "From": ME, "To": NOVA}, {"x-twilio-signature": None})
+    assert f"{BASE}/pin?k={key}" in twiml
+
+
+def test_saved_settings_get_a_key_once(tmp_path):
+    from nova.hub.phone import ensure_url_key
+
+    _settings(tmp_path)
+    path = tmp_path / "phone.json"
+    data = json.loads(path.read_text())
+    data.pop("url_key")
+    path.write_text(json.dumps(data))
+    assert ensure_url_key(path) is True
+    first = _key(tmp_path)
+    assert ensure_url_key(path) is False and _key(tmp_path) == first
+    assert (path.stat().st_mode & 0o077) == 0 or os.name == "nt"
+    assert ensure_url_key(tmp_path / "missing.json") is False
+
+
+def test_the_address_page_is_for_the_owner_only_and_the_key_stays_out_of_health(hub, tmp_path):
+    owner = {"Tailscale_User_Login": "manav@example.com"}
+    status, page = _send(hub, "GET", "/phone-setup", **owner)
+    assert status == 200 and "/phone/voice?k=" in page
+    key = page.split("/phone/voice?k=")[1].split("'")[0]
+    assert len(key) >= 32
+    assert _send(hub, "GET", "/phone-setup")[0] == 403                                   # nobody
+    assert _send(hub, "GET", "/phone-setup", Tailscale_User_Login="other@example.com")[0] == 403
+    assert _send(hub, "GET", "/phone-setup", Tailscale_Funnel_Request="?1", **owner)[0] == 404   # never from the internet
+    # a refused request that carried the key leaves no trace of it
+    funnel = {"Host": f"{NAME}:8443", "Tailscale_Funnel_Request": "?1"}
+    form = {"CallSid": CALL, "From": ME, "To": NOVA}
+    _send(hub, "POST", f"/v1/phone/voice?k={key}", urllib.parse.urlencode(form).encode(),
+          "application/x-www-form-urlencoded", X_Twilio_Signature="AAAA", **funnel)
+    _send(hub, "POST", f"/v1/phone/voice?k={key}", b"{}", "application/json", **funnel)
+    status, health = _send(hub, "GET", "/v1/health")
+    assert status == 200 and "phone_recent" in health and key not in health
+
+
+def test_a_trial_call_works_end_to_end_with_only_the_key(hub, tmp_path):
+    """The whole call as Twilio's trial makes it: no signature on any request, the key in every address."""
+    key = _send(hub, "GET", "/phone-setup", Tailscale_User_Login="manav@example.com")[1] \
+        .split("/phone/voice?k=")[1].split("'")[0]
+    funnel = {"Host": f"{NAME}:8443", "Tailscale_Funnel_Request": "?1"}
+
+    def post(route_and_query, **form):
+        body = urllib.parse.urlencode({"CallSid": CALL, "From": ME, "To": NOVA, **form}).encode()
+        return _send(hub, "POST", f"/v1/phone/{route_and_query}", body, "application/x-www-form-urlencoded", **funnel)
+
+    status, twiml = post(f"voice?k={key}")
+    assert status == 200 and f"/phone/pin?k={key}" in twiml
+    status, twiml = post(f"pin?k={key}", Digits="123456")
+    assert status == 200 and f"/phone/heard?k={key}" in twiml
+    status, twiml = post(f"heard?k={key}", SpeechResult="hello there")
+    assert status == 200 and "<Say" in twiml
+    assert post("heard", SpeechResult="open the door")[0] == 403          # without the key: nothing

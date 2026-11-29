@@ -205,6 +205,10 @@ class HubService:
         except PhoneError as exc:
             raise HubError(str(exc)) from None
 
+    def phone_address(self) -> str | None:
+        """The address for the carrier's console (owner-only page /phone-setup)."""
+        return self.phone.webhook_address() if self.phone is not None else None
+
     def phone_note(self, what: str, **more: Any) -> None:
         """Something on the phone line the listener turned away itself."""
         if self.phone is not None:

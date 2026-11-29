@@ -52,3 +52,30 @@ and Manav's numbers (compared as digits, since Plivo may leave off the "+"), the
 XML uses `<Speak>`, `<GetInput>` (dtmf for the PIN, speech after) and `<Wait>`. NOVA calls out with
 `POST https://api.plivo.com/v1/Account/{auth_id}/Call/` (answer and hangup URLs on the Funnel route), and
 `api.plivo.com` joins the hub's egress allowlist. Settings without a carrier stay Twilio.
+
+## Update 2026-11-29: first live calls (Twilio trial)
+
+Plivo wants a work email, so the line went live on a Twilio trial instead. Three things the first calls showed:
+
+1. `nova-hub phone` hung after "Saved.": `timeout 60 sudo ...` cannot show sudo's password prompt (sudo stops
+   silently and never returns). The script now asks for the password in the open first (`need_sudo`).
+2. Twilio signs an https address on a custom port sometimes with the port and sometimes without; its own libraries
+   check both, and so does NOVA now.
+3. **Twilio's trial accounts do not sign the requests that fetch call instructions at all** (no
+   `X-Twilio-Signature` on `/voice`; the end-of-call notice is signed). NOVA refused them (403) and the caller heard
+   "we could not reach your server". The trial also has no number of its own: calls go through a shared trial number.
+
+**Address key.** For requests with no signature, the proof is a random key (`secrets.token_urlsafe(24)`, in
+`data/phone.json`, 0600) carried in the address: `/phone/voice?k=<key>`. NOVA puts it in every address it hands
+Twilio (PIN, heard, wait, status, outbound). Rules: compared in constant time; a request that carries a signature
+must still verify (the key never rescues a forged signature); with no key on file unsigned requests stay refused;
+Plivo is unchanged. The key is never logged or shown in `/v1/health` (the phone-line history keeps the path without
+its query, and query names only). Manav copies the address from the owner-only page `/phone-setup` (tailnet only,
+`no-store`, never served to Funnel traffic) and pastes it into Twilio himself.
+
+What the key does not give that a signature does: it does not bind the form's contents. Anyone holding the key could
+send any form; the holders are this hub and Twilio. The PIN, the two-numbers check and the hourly lock still apply
+after it. A paid Twilio account signs every request; the key can then be dropped by removing `url_key`.
+
+`/v1/health` now carries `phone_recent`: the last dozen phone-line events as a reason and a time (shapes only),
+which is how the unsigned requests were found.
