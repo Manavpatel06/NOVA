@@ -197,6 +197,22 @@ def test_a_stopped_connector_is_restarted_on_the_next_call(tmp_path, monkeypatch
         c.close()
 
 
+def test_a_call_waits_for_a_stopped_connector_instead_of_failing(tmp_path, monkeypatch):
+    """2026-11-29: right after the Google connector stopped, NOVA said "Gmail isn't responding"."""
+    monkeypatch.setattr(conn, "RESTART_GAP_S", 20.0)
+    c = _connected(tmp_path)
+    waited = []
+    c._sleep = waited.append
+    try:
+        with pytest.raises(McpError):
+            c.call("mail", "die", {})                       # it stops, seconds after it started
+        text, err = c.call("mail", "search_mail", {"query": "again"})
+        assert "again" in text and not err                  # waited out the gap, started it, answered
+        assert len(waited) == 1 and 0 < waited[0] <= 20.0
+    finally:
+        c.close()
+
+
 def test_a_broken_connector_fails_alone(tmp_path):
     path = tmp_path / "connectors.json"
     save(path, {"good": {"command": [sys.executable, str(FAKE)], "sandbox": False},

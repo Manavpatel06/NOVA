@@ -59,7 +59,7 @@ CASES = [
     ("build me a simple portfolio website", {"build_project"}, {}),
     ("what can you do", {"capabilities", ANSWER}, {}),
     ("what's due on canvas this week", {"canvas_get_my_upcoming_assignments", "canvas_get_my_todo_items",
-                                        "canvas_list_assignments"}, {}),
+                                        "canvas_list_assignments", "canvas_due"}, {}),   # canvas_due: the feed (ADR 0038)
     ("check my school email for anything from my professor", {"google_search_gmail_messages"}, {}),
     ("what's on my calendar tomorrow", {"google_get_events"}, {}),
     ("tell me a joke", {ANSWER}, {}),

@@ -45,7 +45,8 @@ NAME_RE = re.compile(r"[a-z][a-z0-9]{1,19}")
 MAX_RESULT = 6000
 MAX_DESC = 300
 MAX_SCHEMA = 4000
-RESTART_GAP_S = 60.0
+RESTART_GAP_S = 20.0
+MAX_RESTART_WAIT_S = 25.0   # how long one request will wait for a stopped connector to be allowed to start again
 
 #: tools never offered, whatever the connector says (drafts only: CLAUDE.md / Manav)
 GOOGLE_DENY = ("send_gmail_message", "manage_gmail_filter", "*forward*", "*send*",
@@ -297,6 +298,7 @@ class Connectors:
         self._skills: dict[str, dict[str, Any]] = {}
         self._state: dict[str, dict[str, Any]] = {}
         self._last_start: dict[str, float] = {}
+        self._sleep = time.sleep
 
     def start(self, wait: bool = False) -> None:
         """Start every enabled connector (in the background unless `wait`)."""
@@ -404,19 +406,35 @@ class Connectors:
                 merged.update(self._skills[name])
             return merged
 
-    def call(self, name: str, tool: str, args: dict[str, Any]) -> tuple[str, bool]:
+    def _live(self, name: str) -> Any:
+        """The connector's running client. One that has stopped is started again first -- after
+        waiting out the gap between starts (a short wait beats telling Manav "Gmail isn't
+        responding", which is what he got on 2026-11-29 whenever it had just stopped)."""
+        with self._lock:
+            client = self._clients.get(name)
+        if client is not None and client.alive():
+            return client
+        why = ""
+        try:
+            why = (client.last_errors().splitlines() or [""])[-1][:160] if client is not None else ""
+        except Exception:  # noqa: BLE001
+            pass
+        wait = RESTART_GAP_S - (time.monotonic() - self._last_start.get(name, 0.0))
+        if wait > MAX_RESTART_WAIT_S:
+            raise RuntimeError("it stopped and is restarting")
+        if wait > 0:
+            self._sleep(wait)
+        _log.warning("Connector %s stopped%s; restarting it", name, f" ({why})" if why else "")
+        self._start_one(name)
         with self._lock:
             client = self._clients.get(name)
         if client is None or not client.alive():
-            if time.monotonic() - self._last_start.get(name, 0.0) < RESTART_GAP_S:
-                raise RuntimeError("it stopped and is restarting")
-            _log.warning("Connector %s stopped; restarting it", name)
-            self._start_one(name)
-            with self._lock:
-                client = self._clients.get(name)
-            if client is None or not client.alive():
-                raise RuntimeError("it isn't running")
-        return client.call_tool(tool, args)
+            raise RuntimeError("it isn't running")
+        return client
+
+    def call(self, name: str, tool: str, args: dict[str, Any]) -> tuple[str, bool]:
+        # never sent twice: a call that dies halfway may already have done its work (a draft made)
+        return self._live(name).call_tool(tool, args)
 
     def notes(self) -> dict[str, str]:
         """What each ready connector is, for NOVA's context line (Manav wrote these)."""
