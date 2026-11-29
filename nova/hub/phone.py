@@ -51,6 +51,7 @@ API_HOST = "api.twilio.com"
 PLIVO_HOST = "api.plivo.com"
 PLIVO_CALL_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 FUNNEL_PORT = 8443
+EVENTS_KEPT = 12   # the last things on the phone line, for finding out why a call failed
 CALL_SID_RE = re.compile(r"CA[0-9a-f]{32}")
 E164_RE = re.compile(r"\+[1-9][0-9]{6,14}")
 PIN_TRIES = 5
@@ -114,6 +115,7 @@ class Phone:
         self._lock = threading.Lock()
         self._plivo = False   # which carrier this request is from (set per webhook / call)
         self.last: dict[str, Any] | None = None   # see _note
+        self._events: list[dict[str, Any]] = []
 
     # --- settings -----------------------------------------------------------
 
@@ -176,6 +178,14 @@ class Phone:
         """The last thing that happened on the phone line, for `nova-hub status`
         and /v1/health: a word and the time -- never a number or what was said."""
         self.last = {"what": what, "at": int(time.time()), **more}
+        with self._lock:
+            self._events = (self._events + [self.last])[-EVENTS_KEPT:]
+
+    note = _note   # the listener records what it turned away before it got here
+
+    def recent_events(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(e) for e in self._events]
 
     def last_event(self) -> dict[str, Any] | None:
         return dict(self.last) if self.last else None

@@ -65,6 +65,36 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
             self._read_for = id(self.headers)
             return self.rfile.read(length)
 
+        def _read_chunked(self, limit: int) -> bytes | None:
+            """A body sent in chunks (no Content-Length). None if it is too big or malformed."""
+            self._read_for = id(self.headers)
+            data = b""
+            while True:
+                line = self.rfile.readline(64)
+                try:
+                    size = int(line.split(b";")[0].strip() or b"x", 16)
+                except ValueError:
+                    return None
+                if size == 0:
+                    while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
+                        pass
+                    return data
+                if size < 0 or len(data) + size > limit:
+                    return None
+                data += self.rfile.read(size)
+                self.rfile.readline(8)
+
+        def _phone_shape(self) -> dict[str, Any]:
+            """What a phone request looked like, for finding out why a call failed:
+            shapes only, never a number, a name or anything said."""
+            h = self.headers
+            return {"method": self.command,
+                    "type": re.sub(r"[^a-z/+.-]", "", (h.get("content-type") or "").split(";")[0].lower())[:40],
+                    "length": bool(h.get("content-length")),
+                    "chunked": "chunked" in (h.get("transfer-encoding") or "").lower(),
+                    "path": re.sub(r"[0-9]", "#", re.sub(r"[^A-Za-z0-9/_?=&.-]", "~", self.path))[:60],
+                    "signed": bool(h.get("x-twilio-signature") or h.get("x-plivo-signature-v3"))}
+
         def _drain(self) -> None:
             """A request refused before its body was read: read (and drop) the
             body first, up to the size limit. Otherwise Windows resets the
@@ -168,6 +198,8 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
 
         def do_GET(self) -> None:  # noqa: N802
             if self.headers.get(FUNNEL_HEADER) is not None:
+                if self.path.startswith("/v1/phone"):
+                    service.phone_note("refused: GET", **self._phone_shape())
                 self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
                 return
             if self.path in ("/talk", "/"):
@@ -214,18 +246,26 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
             name = service.hub_name()
             host = (self.headers.get("host") or "").strip().lower().rstrip(".")
             if host not in ({name, f"{name}:8443"} if name else set()) | {f"127.0.0.1:{port_bound}"}:
+                service.phone_note("refused: wrong host", route=route, **self._phone_shape())
                 self._send(HTTPStatus.FORBIDDEN, {"error": "wrong host"})
                 return
             ctype = (self.headers.get("content-type") or "").split(";")[0].strip().lower()
+            chunked = "chunked" in (self.headers.get("transfer-encoding") or "").lower()
             try:
                 length = int(self.headers.get("content-length") or 0)
             except ValueError:
                 length = -1
-            if ctype != "application/x-www-form-urlencoded" or not 0 < length <= MAX_FORM:
+            if ctype != "application/x-www-form-urlencoded" or not (0 < length <= MAX_FORM or (chunked and length == 0)):
+                service.phone_note("refused: bad request", route=route, **self._phone_shape())
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
                 return
             try:
-                form = dict(parse_qsl(self._read(length).decode("utf-8"), keep_blank_values=True,
+                body = self._read_chunked(MAX_FORM) if chunked and length == 0 else self._read(length)
+                if body is None:
+                    service.phone_note("refused: bad request", route=route, **self._phone_shape())
+                    self._send(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
+                    return
+                form = dict(parse_qsl(body.decode("utf-8"), keep_blank_values=True,
                                       max_num_fields=60))
                 sigs = {h: self.headers.get(h) for h in ("x-twilio-signature", "x-plivo-signature-v3",
                                                          "x-plivo-signature-v3-nonce",
@@ -233,6 +273,7 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
                 status, twiml = service.phone_webhook(route, query, form, sigs)
             except Exception as exc:  # noqa: BLE001 -- never a stack trace to the internet
                 _log.error("phone webhook failed (%s)", type(exc).__name__)
+                service.phone_note("error", route=route, error=type(exc).__name__, **self._phone_shape())
                 status, twiml = 500, '<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>'
             data = twiml.encode("utf-8")
             self.send_response(status)
@@ -247,6 +288,8 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
                 self._phone(phone.group(1), phone.group(2) or "")
                 return
             if self.headers.get(FUNNEL_HEADER) is not None:
+                if self.path.startswith("/v1/phone"):
+                    service.phone_note("refused: unknown address", **self._phone_shape())
                 self._send(HTTPStatus.FORBIDDEN, {"error": "not available from the internet"})
                 return
             if self.path in service.ROUTES:

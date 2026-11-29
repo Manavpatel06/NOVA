@@ -205,6 +205,11 @@ class HubService:
         except PhoneError as exc:
             raise HubError(str(exc)) from None
 
+    def phone_note(self, what: str, **more: Any) -> None:
+        """Something on the phone line the listener turned away itself."""
+        if self.phone is not None:
+            self.phone.note(what, **more)
+
     def phone_webhook(self, route: str, query: str, form: dict[str, str], signature: Any) -> tuple[int, str]:
         if self.phone is None:
             return 404, '<?xml version="1.0" encoding="UTF-8"?><Response><Reject/></Response>'
@@ -272,6 +277,7 @@ class HubService:
         out["phone"] = bool(self.phone is not None and self.phone.configured())
         if out["phone"] and self.phone.last_event():
             out["phone_last"] = self.phone.last_event()   # a word and a time, never a number
+            out["phone_recent"] = self.phone.recent_events()
         spend = getattr(getattr(self.talk, "assistant", None), "spend", None)
         if spend is not None:
             from nova.brain.keys import get_api_key

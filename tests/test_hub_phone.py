@@ -394,3 +394,48 @@ def test_the_last_thing_on_the_phone_line_is_kept_without_numbers(tmp_path):
     _hook(phone, "voice", {"CallSid": CALL, "From": ME, "To": NOVA})
     assert phone.last_event()["what"] == "ok"
     assert not any(ch.isdigit() for ch in str({k: v for k, v in phone.last_event().items() if k != "at"}))
+
+
+def _recent(addr):
+    status, body = _send(addr, "GET", "/v1/health")
+    assert status == 200
+    return json.loads(body).get("phone_recent") or []
+
+
+def test_a_body_sent_in_chunks_is_read(hub):
+    """A carrier may send the form without a Content-Length (chunked); that used to be a 400."""
+    import socket
+
+    form = {"CallSid": CALL, "From": ME, "To": NOVA}
+    body = urllib.parse.urlencode(form).encode()
+    half = len(body) // 2
+    chunks = b"".join(b"%x\r\n%s\r\n" % (len(c), c) for c in (body[:half], body[half:])) + b"0\r\n\r\n"
+    head = (f"POST /v1/phone/voice HTTP/1.1\r\nHost: {NAME}:8443\r\nTailscale-Funnel-Request: ?1\r\n"
+            "Content-Type: application/x-www-form-urlencoded\r\nTransfer-Encoding: chunked\r\n"
+            f"X-Twilio-Signature: {twilio_signature(TOKEN, f'{BASE}/voice', form)}\r\nConnection: close\r\n\r\n")
+    with socket.create_connection(hub, timeout=10) as s:
+        s.sendall(head.encode() + chunks)
+        reply = b""
+        while chunk := s.recv(4096):
+            reply += chunk
+    assert reply.startswith(b"HTTP/1.0 200") or reply.startswith(b"HTTP/1.1 200")
+    assert b"PIN" in reply
+    assert _recent(hub)[-1]["what"] == "ok"
+
+
+def test_what_the_phone_line_turned_away_is_kept_as_shapes_only(hub):
+    funnel = {"Host": f"{NAME}:8443", "Tailscale_Funnel_Request": "?1"}
+    assert _send(hub, "POST", "/v1/phone/voice", b'{"To": "+14805550100"}', "application/json", **funnel)[0] == 400
+    assert _send(hub, "POST", "/v1/phone/voice?CallSid=CA123&x=%7B", b"a=1",
+                 "application/x-www-form-urlencoded", **funnel)[0] == 403
+    assert _send(hub, "GET", "/v1/phone/voice", **funnel)[0] == 404
+    form = {"CallSid": CALL, "From": ME, "To": NOVA}
+    _send(hub, "POST", "/v1/phone/voice", urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded",
+          X_Twilio_Signature="AAAA", **funnel)
+    seen = _recent(hub)
+    assert [e["what"] for e in seen] == ["refused: bad request", "refused: unknown address", "refused: GET",
+                                         "refused: signature"]
+    assert seen[0]["type"] == "application/json" and seen[0]["method"] == "POST" and seen[0]["length"] is True
+    assert seen[1]["path"] == "/v#/phone/voice?CallSid=CA###&x=~#B"
+    text = json.dumps([{k: v for k, v in e.items() if k != "at"} for e in seen])
+    assert "4805550" not in text and ME not in text and NOVA not in text
