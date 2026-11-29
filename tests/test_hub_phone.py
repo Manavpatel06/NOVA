@@ -340,3 +340,26 @@ def test_form_posts_only_to_allowlisted_https_hosts(tmp_path):
             eg.post_form(url, {"a": "b"}, headers={})
     log = (tmp_path / "a.log").read_text()
     assert '"allowed":false' in log and "authorization" not in log.lower()
+
+
+def test_hub_script_asks_for_the_password_before_any_sudo_under_timeout():
+    """`timeout N sudo ...` can't show sudo's password prompt: sudo stops silently and the command never
+    returns (it hung `nova-hub phone` right after "Saved.", 2026-11-29). Every such line must come right
+    after need_sudo, which asks in the open first."""
+    from nova import ROOT
+
+    lines = (ROOT / "hub" / "nova-hub").read_text(encoding="utf-8").splitlines()
+    risky = [i for i, line in enumerate(lines)
+             if "timeout" in line and "sudo" in line and not line.lstrip().startswith("#")]
+    assert risky, "expected the tailscale serve/funnel lines"
+    for i in risky:
+        before = "\n".join(lines[max(0, i - 3):i])
+        assert "need_sudo" in before, f"line {i + 1} runs sudo under timeout without need_sudo first"
+
+
+def test_hub_script_can_finish_phone_setup_from_saved_details():
+    from nova import ROOT
+
+    text = (ROOT / "hub" / "nova-hub").read_text(encoding="utf-8")
+    body = text[text.index("cmd_phone() {"):]
+    assert "already saved. Keep them" in body and "phone.json" in body

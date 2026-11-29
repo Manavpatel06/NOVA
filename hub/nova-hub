@@ -42,6 +42,14 @@ ts_json()  { tailscale status --json 2>/dev/null; }
 ts_name()  { ts_json | jq -r '.Self.DNSName // empty' | sed 's/\.$//'; }
 ts_owner() { ts_json | jq -r '(.Self.UserID|tostring) as $u | .User[$u].LoginName // empty'; }
 health()   { curl -fsS --max-time 5 "http://127.0.0.1:$PORT/v1/health" 2>/dev/null; }
+# Ask for the hub's password here, in the open, before any `timeout ... sudo`.
+# Under `timeout`, sudo can't reach the keyboard: it stops without showing its
+# prompt and the command waits forever (found 2026-11-29 in `nova-hub phone`).
+need_sudo() {
+  sudo -n true 2>/dev/null && return 0
+  echo "   This step needs the hub's password (for Tailscale):"
+  sudo -v
+}
 
 cmd_status() {
   FAILED=0
@@ -121,6 +129,7 @@ cmd_login() {
     read -rp "   Press Enter once that's done (Ctrl+C to stop)... " _
   done
   # output stays visible: if Tailscale still wants something, it says so here
+  need_sudo || { echo "That password wasn't accepted; run nova-hub login again."; return 1; }
   timeout 60 sudo tailscale serve --bg "$PORT" || { echo "Publishing didn't finish; run nova-hub login again."; return 1; }
   ts_name > "$DATA_DIR/hub_name"
   good "https://$(ts_name)"
@@ -406,8 +415,16 @@ cmd_phone() {
   # ADR 0025. Manav types every value here himself; they go to data/phone.json
   # (0600) through a pipe, never on a command line.
   say "A real phone number for NOVA"
-  local provider answer
-  read -rp "   Which carrier: 1) Plivo (cheaper: ~\$0.50/month + ~half a cent a minute, \$10 free credit)  2) Twilio  [1/2] " answer
+  local provider="" answer keep=""
+  if [[ -s "$DATA_DIR/phone.json" ]]; then
+    provider=$(jq -r '.provider // empty' "$DATA_DIR/phone.json" 2>/dev/null)
+    if [[ "$provider" == "plivo" || "$provider" == "twilio" ]]; then
+      read -rp "   Your $provider details are already saved. Keep them and just finish the setup? [Y/n] " answer
+      [[ "$answer" =~ ^[Nn] ]] || keep=1
+    fi
+  fi
+  if [[ -z "$keep" ]]; then
+  read -rp "   Which carrier: 1) Plivo (cheaper: ~\$0.50/month + ~half a cent a minute, \$10 free credit; wants a work email)  2) Twilio (a personal email is fine)  [1/2] " answer
   if [[ "$answer" == "2" ]]; then provider=twilio; else provider=plivo; fi
   if [[ "$provider" == "plivo" ]]; then
     cat <<'HOW'
@@ -421,8 +438,9 @@ cmd_phone() {
 HOW
   else
     cat <<'HOW'
-   First, on twilio.com (about $1.15 a month for the number, plus a cent or two a minute):
-     1. Create an account, add a little credit, and buy a phone number that has Voice.
+   First, on twilio.com (the trial is free: it gives credit and one phone number, no card;
+   later about $1.15 a month for the number, plus a cent or two a minute):
+     1. Create an account and take the trial phone number it offers (it must have Voice).
      2. Verify your own phone number in Twilio (Phone Numbers -> Verified Caller IDs).
      3. Copy your Account SID and Auth Token from the Twilio console's home page.
    And in Tailscale's admin console (login.tailscale.com -> Access controls), allow Funnel
@@ -440,6 +458,9 @@ HOW
   printf '{"provider":"%s","account_sid":"%s","auth_token":"%s","nova_number":"%s","owner_number":"%s","pin":"%s"}' \
     "$provider" "$sid" "$token" "$nova" "$mine" "$pin" | "$PY" -m nova.hub phone-setup || return 1
   unset token pin
+  fi
+  need_sudo || { bad "that password wasn't accepted -- run nova-hub phone again (your details are saved)"; return 1; }
+  echo "   Opening the phone door (up to a minute; if Tailscale shows a link, open it and allow Funnel)..."
   timeout 60 sudo tailscale funnel --bg --https=8443 --set-path=/phone "http://127.0.0.1:$PORT/v1/phone" \
     || { bad "Funnel didn't start -- allow Funnel for this hub in Tailscale's admin console, then run this again"; return 1; }
   local code
