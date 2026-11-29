@@ -539,3 +539,17 @@ def test_a_trial_call_works_end_to_end_with_only_the_key(hub, tmp_path):
     status, twiml = post(f"heard?k={key}", SpeechResult="hello there")
     assert status == 200 and "<Say" in twiml
     assert post("heard", SpeechResult="open the door")[0] == 403          # without the key: nothing
+
+
+def test_the_address_page_opens_from_a_link_but_only_as_a_page_visit(hub):
+    """2026-11-29: Manav clicked the link in a chat and got "cross-site requests are not allowed"."""
+    owner = {"Tailscale_User_Login": "manav@example.com"}
+    link = {"Sec_Fetch_Site": "cross-site", "Sec_Fetch_Mode": "navigate", "Sec_Fetch_Dest": "document"}
+    assert _send(hub, "GET", "/phone-setup", **owner, **link)[0] == 200
+    # another site fetching it, or putting it in a frame, is still refused
+    assert _send(hub, "GET", "/phone-setup", **owner, Sec_Fetch_Site="cross-site", Sec_Fetch_Mode="cors",
+                 Sec_Fetch_Dest="empty", Origin="https://evil.example")[0] == 403
+    assert _send(hub, "GET", "/phone-setup", **owner, Sec_Fetch_Site="cross-site", Sec_Fetch_Mode="navigate",
+                 Sec_Fetch_Dest="iframe")[0] == 403
+    assert _send(hub, "GET", "/phone-setup", Tailscale_User_Login="other@example.com", **link)[0] == 403
+    assert _send(hub, "GET", "/phone-setup", Tailscale_Funnel_Request="?1", **owner, **link)[0] == 404

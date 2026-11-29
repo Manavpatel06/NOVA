@@ -205,7 +205,10 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
             self.send_header("content-type", "text/html; charset=utf-8")
             self.send_header("cache-control", "no-store")
             self.send_header("referrer-policy", "no-referrer")
-            self.send_header("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
+            self.send_header("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; "
+                                                        "style-src 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header("x-frame-options", "DENY")
+            self.send_header("cross-origin-opener-policy", "same-origin")
             self.send_header("content-length", str(len(page)))
             self.end_headers()
             self.wfile.write(page)
@@ -238,7 +241,16 @@ def make_server(service: HubService, port: int) -> ThreadingHTTPServer:
                     self._send_talk_page()
                 return
             if self.path == "/phone-setup":   # the address to paste into the carrier's console (owner only)
-                if self._owner_only():
+                # opened by clicking a link somewhere else (a chat, a note) is fine: the page goes to the
+                # owner's own tab, can't be framed (see its headers) and no other site can read it. Anything
+                # that isn't a plain page visit is still refused as cross-site.
+                h = self.headers
+                visit = ((h.get("sec-fetch-mode") or "").lower() == "navigate"
+                         and (h.get("sec-fetch-dest") or "").lower() == "document" and not h.get("origin"))
+                if not self._is_owner():
+                    _log.warning("refused GET /phone-setup: not the hub's owner")
+                    self._send(HTTPStatus.FORBIDDEN, {"error": "only the hub's owner may do this"})
+                elif visit or self._owner_only():
                     self._send_phone_setup()
                 return
             if self.path in ("/face", "/v1/face/state"):
