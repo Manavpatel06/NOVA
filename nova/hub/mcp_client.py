@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import queue
 import re
 import subprocess
 import threading
@@ -28,6 +29,46 @@ CALL_TIMEOUT_S = 60.0
 
 class McpError(Exception):
     pass
+
+
+class _Spawner:
+    """Starts every connector process from one thread that lives as long as NOVA does.
+
+    A sandboxed connector runs under `bwrap --die-with-parent`, and to Linux "parent" there means
+    the THREAD that started the process, not the program (prctl PR_SET_PDEATHSIG). Connectors
+    used to be started from a short helper thread, so each one was killed (signal 9) the moment
+    that thread finished, seconds after every hub start, and was only found dead at the next call
+    ("Gmail isn't responding", 2026-11-29; "killed by signal 9", 2026-11-30)."""
+
+    def __init__(self) -> None:
+        self._jobs: "queue.Queue[tuple[tuple, dict, dict, threading.Event]]" = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def popen(self, *args: Any, **kwargs: Any) -> subprocess.Popen:
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="mcp-spawn", daemon=True)
+                self._thread.start()
+        box: dict[str, Any] = {}
+        done = threading.Event()
+        self._jobs.put((args, kwargs, box, done))
+        done.wait()
+        if "error" in box:
+            raise box["error"]
+        return box["proc"]
+
+    def _run(self) -> None:
+        while True:
+            args, kwargs, box, done = self._jobs.get()
+            try:
+                box["proc"] = subprocess.Popen(*args, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 -- handed to the caller
+                box["error"] = exc
+            done.set()
+
+
+_SPAWNER = _Spawner()
 
 
 class McpClient:
@@ -52,8 +93,8 @@ class McpClient:
     def start(self, timeout: float = START_TIMEOUT_S) -> None:
         argv = list(self.argv)
         self._eof = False
-        self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, env=self.env, cwd=self.cwd, bufsize=0, shell=False)
+        self._proc = _SPAWNER.popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=self.env, cwd=self.cwd, bufsize=0, shell=False)
         threading.Thread(target=self._read, name=f"mcp-{self.name}", daemon=True).start()
         threading.Thread(target=self._drain_stderr, name=f"mcp-{self.name}-err", daemon=True).start()
         result = self.request("initialize", {

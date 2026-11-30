@@ -459,3 +459,26 @@ def test_a_stopped_connector_says_how_it_ended(tmp_path, monkeypatch, caplog):
         assert any("Connector mail stopped (exit code" in r.getMessage() for r in caplog.records)
     finally:
         c.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the sandbox (and its die-with-parent rule) is Linux only")
+def test_a_connector_outlives_the_thread_that_started_it():
+    """2026-11-30: `bwrap --die-with-parent` kills its process when the THREAD that started it ends.
+    Connectors were started from a short helper thread, so Google was killed seconds after every
+    hub start. This child asks for the same rule bwrap does."""
+    import threading
+
+    from nova.hub.mcp_client import McpClient
+
+    code = ("import ctypes, runpy, signal, sys; ctypes.CDLL('libc.so.6').prctl(1, signal.SIGKILL); "
+            f"sys.argv = [{str(FAKE)!r}]; runpy.run_path({str(FAKE)!r}, run_name='__main__')")
+    client = McpClient([sys.executable, "-c", code], name="mail")
+    starter = threading.Thread(target=client.start)
+    starter.start()
+    starter.join(30)
+    time.sleep(0.5)                                  # the kill, when it came, came at once
+    try:
+        assert client.alive(), client.ended()
+        assert client.call_tool("search_mail", {"query": "still here"})[1] is False
+    finally:
+        client.close()
