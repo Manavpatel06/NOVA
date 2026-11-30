@@ -196,6 +196,7 @@ async def test_the_focus_skills(tmp_path):
     out = await skills["start_focus"].handler(None, minutes="45 minutes", on="the lab report")
     assert out.text == "Okay, 45 minutes on the lab report. I'll say something if you drift." and kicked == [1]
     assert not (await skills["start_focus"].handler(None, minutes="two")).success
+    now["t"] += 44 * 60 + 30                              # half a minute left: ending it needs no question
     assert (await skills["stop_focus"].handler(None)).text.startswith("Stopped.") and kicked == [1, 1]
     assert not (await skills["stop_focus"].handler(None)).success
     blind = F.make_skills(f, watching=lambda: False)
@@ -371,3 +372,52 @@ def test_drifting_for_three_minutes_is_said_out_loud_on_the_laptop(tmp_path):
         assert talk.face.state()["focus"] == {"left": 45 * 60 - 180, "what": "the lab report", "off": True}
     finally:
         stop.set()
+
+
+# --- ending early is asked about; starting is his own words (Manav, 2026-11-30) ---------------
+
+class _Ctx:
+    def __init__(self, said):
+        self.said = said
+
+
+async def test_ending_a_session_early_asks_first_and_only_his_next_sentence_answers(tmp_path):
+    now, kicked = {"t": 0.0}, []
+    f = _focus(tmp_path, now)
+    stop = F.make_skills(f, on_change=lambda: kicked.append(1))["stop_focus"]
+    f.start(45, "the lab report")
+    now["t"] += 25 * 60
+    first = await stop.handler(_Ctx("stop the focus session"))
+    assert first.success and first.text.startswith("You've got 20 minutes left on the lab report. End it now?")
+    assert f.active() and kicked == []                              # nothing ended
+    again = await stop.handler(_Ctx("stop the focus session"))      # NOVA's brain calling twice in the same turn
+    assert again.text.startswith("You've got 20 minutes left") and f.active()
+    now["t"] += 3
+    done = await stop.handler(_Ctx("yes"))                          # his answer
+    assert done.text == "Stopped. 25 minutes on the lab report." and not f.active() and kicked == [1]
+
+
+async def test_no_answer_or_a_no_leaves_the_session_running(tmp_path):
+    now = {"t": 0.0}
+    f = _focus(tmp_path, now)
+    stop = F.make_skills(f)["stop_focus"]
+    f.start(45, "")
+    await stop.handler(_Ctx("end focus"))
+    now["t"] += 200                                                 # he said no (nothing is called), minutes pass
+    late = await stop.handler(_Ctx("okay end it"))
+    assert late.text.startswith("You've got 42 minutes left. End it now?") and f.active()      # the old question had lapsed
+    now["t"] += 5
+    assert (await stop.handler(_Ctx("okay end it"))).text.startswith("You've got") and f.active()   # the same words at once: not an answer
+    now["t"] += 9
+    assert (await stop.handler(_Ctx("okay end it"))).text.startswith("Stopped.")                    # the same words again, later: a yes
+
+
+def test_starting_focus_is_his_own_words_and_stopping_never_needs_nova_confirm(tmp_path):
+    from nova.security.ownwords import his_own
+
+    skills = F.make_skills(_focus(tmp_path, {"t": 0.0}))
+    start, stop = skills["start_focus"], skills["stop_focus"]
+    assert his_own(start, {"minutes": "45", "on": "the lab report"}, "focus for 45 minutes on the lab report")
+    assert his_own(start, {"minutes": "25", "on": ""}, "let's do a pomodoro")
+    assert not his_own(start, {"minutes": "240", "on": "replying to the vendor about the invoice"}, "anything from my professor")
+    assert his_own(stop, {}, "I'm done") and not his_own(stop, {}, "")

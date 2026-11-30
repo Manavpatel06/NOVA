@@ -21,6 +21,13 @@ how long, on what, and how much of it was on task. Skills: `start_focus` (ACT), 
 session, each worded differently, the last one asking whether to stop. Getting back to work resets it; being away
 counts neither way. The hub's face shows a ring for the session, red after a minute off task.
 
+**Confirmations (Manav, 30 Nov, after trying the idea):** starting a session is on the own-words list of ADR 0042
+(cue words: focus, pomodoro, concentrate), so it needs no "Nova, confirm" after NOVA has read mail. Ending one
+early is asked about instead: with more than a minute left `stop_focus` does not stop; it returns "You've got 20
+minutes left on the lab report. End it now?" and only ends the session when called again after a *new* sentence
+from him (within 90 seconds). NOVA's brain calling it twice in one turn does not end the session. A plain "yes"
+is enough; time running out needs no question.
+
 ## NOVA speaking first (`Talk.announce`, link job kind `say`, `Ears.say`)
 Until now NOVA only spoke in answer to something. A nudge has to be said unasked, so:
 - the hub makes the voice for a line (the usual pieces) and gives the laptop a `say` job naming it;

@@ -27,6 +27,9 @@ NUDGE_AFTER_S = 180.0      # this long off task in a row before NOVA says anythi
 NUDGE_GAP_S = 300.0        # and not again for this long
 MAX_NUDGES = 4
 OFF_SHOWN_S = 60.0         # the face turns red after a minute off task
+ASK_BELOW_S = 60.0         # ending with more than this left: NOVA asks first (Manav, 2026-11-30)
+ASK_KEPT_S = 90.0          # how long its "end it now?" waits for his yes
+ASK_SAME_S = 8.0           # the same words again this much later count as a yes too
 MAX_REPORT_S = 120.0       # one check-in never counts for more than this
 KINDS = ("work", "off", "away")
 NEVER = -1e12              # "no nudge yet", as a time
@@ -219,7 +222,9 @@ def make_skills(focus: Focus, *, watching: Callable[[], bool] = lambda: False,
                 on_change: Callable[[], Any] | None = None) -> dict[str, Any]:
     """`watching`: is the laptop there to tell drift from work? `on_change`: called when a
     session starts or stops (the laptop is told at once instead of at its next check-in)."""
-    from nova.skills.registry import Reply, SkillSpec
+    from nova.skills.registry import OwnWords, Reply, SkillSpec
+
+    asked: dict[str, Any] = {}      # the "end it now?" NOVA is waiting on: when, and the sentence that led to it
 
     def changed() -> None:
         if on_change is not None:
@@ -239,9 +244,26 @@ def make_skills(focus: Focus, *, watching: Callable[[], bool] = lambda: False,
         return Reply(text=f"Okay, {_minutes(n * 60)}{what}.{tail}")
 
     async def stop_focus(ctx):
+        state = focus.state()
+        if state is None:
+            asked.clear()
+            return Reply(text="No focus session is on.", success=False)
+        now = focus._now()
+        his = " ".join(str(getattr(ctx, "said", "") or "").lower().split())
+        if state["left"] > ASK_BELOW_S:
+            # ending early is asked about once, and only a new sentence from him is the answer:
+            # NOVA calling this twice in one turn does not end his session
+            waiting = asked and now - asked["at"] <= ASK_KEPT_S
+            answered = waiting and (his != asked["said"] or now - asked["at"] >= ASK_SAME_S)
+            if not answered:
+                asked.update(at=now, said=his)
+                what = f" on {state['what']}" if state["what"] else ""
+                return Reply(text=f"You've got {_minutes(state['left'])} left{what}. End it now? "
+                                  "(Ask him this. Call stop_focus again only after he says yes.)")
+        asked.clear()
         said = focus.stop()
         changed()
-        return Reply(text=said) if said else Reply(text="No focus session is on.", success=False)
+        return Reply(text=said or "No focus session is on.")
 
     async def focus_status(ctx):
         return Reply(text=focus.status())
@@ -254,11 +276,15 @@ def make_skills(focus: Focus, *, watching: Callable[[], bool] = lambda: False,
                         "and says so, and tells him how it went at the end. Parameters: minutes (str, as he said it: "
                         "'45', 'an hour', 'an hour and a half'; default 25), on (str, optional: what he's working on, "
                         "in his words).",
-            trusts_input=False, handler=start_focus, confirm_phrase="start a focus session ({minutes})"),
+            trusts_input=False, handler=start_focus, confirm_phrase="start a focus session ({minutes})",
+            own_words=OwnWords(cues=frozenset({"focus", "focused", "focusing", "pomodoro", "concentrate"}))),
         "stop_focus": SkillSpec(
             name="stop_focus", tier=Tier.ACT, examples=("stop the focus session", "I'm done focusing", "end focus"),
-            description="End the focus session now and say how it went. No parameters.",
-            trusts_input=False, handler=stop_focus, confirm_phrase="stop the focus session"),
+            description="End the focus session before its time is up. With time still left it does not end it: it "
+                        "gives you a question to ask him ('End it now?'); call it again only after he answers yes, "
+                        "and not at all if he says no. No parameters.",
+            trusts_input=False, handler=stop_focus, confirm_phrase="stop the focus session",
+            own_words=OwnWords()),      # it asks him itself, in plain words; no "Nova, confirm" on top
         "focus_status": SkillSpec(
             name="focus_status", tier=Tier.READ, examples=("how's my focus going", "how long is left", "am I on task"),
             description="How the current focus session is going: time left and time off task. No parameters.",
