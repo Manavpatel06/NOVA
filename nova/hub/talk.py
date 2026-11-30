@@ -35,60 +35,101 @@ MAX_SESSIONS = 8
 SPEECH_KEEP_S = 180.0    # pieces of a long reply's speech are kept this long
 SPEECH_WAIT_S = 30.0
 MAX_SPEECH_JOBS = 16
-PIECE_MIN = 60           # merge shorter sentences into the next piece
-PIECE_MAX = 200
+PIECE_MAX = 200          # no piece is longer than this
+#: The most characters in the 1st, 2nd, 3rd... piece of a reply (2026-11-30, "the voice takes time").
+#: Measured on the hub: the Kokoro voice needs about 0.3 s plus 0.03 s a character, a little under
+#: half the time the words take to say. So the first piece is one short clause (first sound in
+#: under a second instead of 2.5 s), and each later piece may be about twice the one before: it
+#: is being made while the earlier one plays.
+GROW = (30, 50, 90, 150, PIECE_MAX)
+FIRST_MIN = 10           # a first piece shorter than this ("Sure,") waits for the next clause
+TAIL_MAX = 12            # a clause this short joins the piece before it, whatever its size
+SENTENCE_MIN = 20        # a piece may end at a sentence end once it is this long
+#: A reply that opens with a long clause and no comma ("Your calendar is clear tomorrow on both your
+#: personal and school accounts.") would still mean 2.5 s of silence. Its opening is cut once, at the
+#: first small word a person could pause before; that head is voiced as if a comma followed.
+SOFT_OVER = 50
+_SOFT = re.compile(r"\s(?=(?:and|or|but|so|because|which|when|while|if|on|in|at|for|with|from|about|before|after|"
+                   r"until|since)\s)", re.I)
+_UNIT = re.compile(r"(?<=[.!?…,;:])\s+|\s+(?=[-\u2013\u2014](?:\s|$))")
+_SENTENCE_END = re.compile(r"[.!?…][\"')\]]*$")
+_ABBREVIATION = re.compile(r"(?i)(?:\b(?:mr|mrs|ms|dr|prof|st|vs|etc|no)|\b[a-z]\.[a-z])\.$")
 
 
-FIRST_MAX = 90           # a longer first sentence is broken at a comma (2026-11-26: 3-4.5 s to voice otherwise)
+def _units(text: str) -> list[tuple[str, bool]]:
+    """Clauses, in order: (words, ends a sentence). Cut after , ; : . ! ? and before a dash."""
+    raw = [u for u in _UNIT.split(text) if u]
+    units: list[str] = []
+    for u in raw:
+        # "9 a.m. on Friday", "Dr. Rao": a full stop that doesn't end anything stays inside its clause
+        if units and _ABBREVIATION.search(units[-1]) and (u[:1].islower() or u[:1].isdigit()
+                                                           or not re.search(r"(?i)[a-z]\.[a-z]\.$", units[-1])):
+            units[-1] = f"{units[-1]} {u}"
+        else:
+            units.append(u)
+    out = [(u, bool(_SENTENCE_END.search(u)) and not _ABBREVIATION.search(u)) for u in units]
+    if out and len(out[0][0]) > SOFT_OVER:
+        first, ends = out[0]
+        cut = next((m.start() for m in _SOFT.finditer(first) if 20 <= m.start() <= 56
+                    and len(first) - m.start() > 20), None)
+        if cut is not None:
+            out[:1] = [(first[:cut], False), (first[cut + 1:], ends)]
+    sized: list[tuple[str, bool]] = []
+    for u, ends in out:
+        while len(u) > PIECE_MAX:             # one very long clause: break at a space
+            at = u.rfind(" ", 0, PIECE_MAX)
+            at = at if at > 0 else PIECE_MAX
+            sized.append((u[:at].strip(), False))
+            u = u[at:].strip()
+        sized.append((u, ends))
+    return sized
 
 
-def _first_cut(sentence: str) -> tuple[str, str]:
-    """Break a long first sentence at a natural pause -- a comma, semicolon,
-    colon or dash -- so the first sound comes sooner. ("", sentence) if
-    there's no good place."""
-    if len(sentence) <= FIRST_MAX:
-        return "", sentence
-    best = -1
-    for m in re.finditer(r"[,;:]\s|\s[-\u2013\u2014]\s", sentence):
-        if 25 <= m.start() <= FIRST_MAX:
-            best = m.end()
-    if best < 0:
-        return "", sentence
-    return sentence[:best].strip(), sentence[best:].strip()
+def voiced(piece: str, last: bool) -> str:
+    """The text handed to the voice for a piece: one cut mid-clause gets a comma, so it is said as
+    something that carries on rather than something that ends."""
+    return piece if last or not piece or piece[-1] in ".!?…,;:-\u2013\u2014\"')" else piece + ","
 
 
 def split_speech(text: str) -> list[str]:
-    """Sentences, merged into pieces of a speakable size. The first piece is
-    kept short so the first sound comes as soon as possible."""
+    """A reply as the pieces the voice makes one at a time: clauses, joined up to GROW's sizes.
+    Every piece but the last is final as soon as it appears, so the voice can start on a reply
+    Claude is still writing."""
     text = " ".join((text or "").split())
     if not text:
         return [""]
-    sentences = [x for x in re.split(r"(?<=[.!?…])\s+", text) if x]
-    head, rest = _first_cut(sentences[0])
-    if head:
-        sentences = [head, rest, *sentences[1:]]
     pieces: list[str] = []
-    buf = ""
-    for sentence in sentences:
-        while len(sentence) > PIECE_MAX:  # one very long sentence: break at a comma or space
-            cut = max(sentence.rfind(", ", 0, PIECE_MAX), sentence.rfind(" ", 0, PIECE_MAX))
-            cut = cut if cut > 0 else PIECE_MAX
-            head, sentence = sentence[:cut + 1].strip(), sentence[cut + 1:].strip()
-            if buf:
-                pieces.append(buf)
-                buf = ""
-            pieces.append(head)
-        limit = PIECE_MIN if not pieces else PIECE_MAX
-        if buf and len(buf) + 1 + len(sentence) > limit:
-            pieces.append(buf)
-            buf = sentence
-        else:
-            buf = f"{buf} {sentence}".strip()
-        if not pieces and len(buf) >= PIECE_MIN:  # the first piece goes out as soon as it's a sentence or two
-            pieces.append(buf)
-            buf = ""
+    buf: list[tuple[str, bool]] = []
+    tailed = False                    # this piece already took one short clause over its size
+
+    def size(us: list[tuple[str, bool]]) -> int:
+        return sum(len(u) for u, _ in us) + max(0, len(us) - 1)
+
+    def emit(us: list[tuple[str, bool]]) -> None:
+        pieces.append(" ".join(u for u, _ in us))
+
+    for unit, ends in _units(text):
+        tail = False
+        while buf:
+            limit = GROW[min(len(pieces), len(GROW) - 1)]
+            if size(buf) + 1 + len(unit) <= limit or not (pieces or size(buf) >= FIRST_MIN):
+                break
+            if len(unit) <= TAIL_MAX and not tailed:    # never leave "though." on its own (once a piece)
+                tail = True
+                break
+            # a piece that holds a whole sentence ends there, not at a comma further on
+            stop = max((i for i, (_, e) in enumerate(buf[:-1]) if e and size(buf[: i + 1]) >= SENTENCE_MIN), default=-1)
+            if stop >= 0:
+                emit(buf[: stop + 1])
+                buf = buf[stop + 1:]
+            else:
+                emit(buf)
+                buf = []
+            tailed = False
+        tailed = tailed or tail
+        buf.append((unit, ends))
     if buf:
-        pieces.append(buf)
+        emit(buf)
     return pieces
 
 
@@ -113,6 +154,7 @@ class _Session:
         self.replied_at = 0.0
         self.recent: list[tuple[str, str]] = []
         self.prespeak: _Prespeak | None = None
+        self.speech: str | None = None      # the reply still being spoken, so a new turn can drop the rest of it
         self.dry_calls: list | None = None
         #: never reused (id() is, once a session is gone: a later check then
         #: inherited an earlier check's conversation, 2026-11-29)
@@ -126,7 +168,7 @@ class _Prespeak:
     the reply is finished its first piece is often already spoken-ready.
     A piece that doesn't end up in the reply is simply not used."""
 
-    AHEAD = 2   # pieces made ahead; more would compete with the rest of the turn for the CPU
+    AHEAD = 3   # pieces made ahead; more would compete with the rest of the turn for the CPU
 
     def __init__(self, voice: Any) -> None:
         self._voice = voice
@@ -159,7 +201,7 @@ class _Prespeak:
                     return
                 self._doing = todo
             try:
-                audio = self._voice.speak(todo)
+                audio = self._voice.speak(voiced(todo, last=False))   # made ahead: never a reply's last piece
             except Exception as exc:  # noqa: BLE001 -- the normal path will try again
                 _log.warning("speech failed (%s)", type(exc).__name__)
                 audio = b""
@@ -326,10 +368,12 @@ class Talk:
         cfg = getattr(self.assistant, "config", None)
         floor = float(getattr(getattr(cfg, "hub", None), "min_confidence", MIN_CONFIDENCE))
         addressed = body.get("addressed") is True   # said with the laptop's talk key held (ADR 0036)
+        interrupt = body.get("interrupt") is True   # said over NOVA's own voice, which stopped for it (ADR 0041)
         if heard and confidence < floor and not addressed:
             return {"ignored": True}      # sound that only looked like words to Whisper
         return self._timed(self._with_stt(stt_ms, self.hear_text(device, heard, want_audio=body.get("speak"),
-                                                                 confidence=confidence, addressed=addressed)), t0)
+                                                                 confidence=confidence, addressed=addressed,
+                                                                 interrupt=interrupt)), t0)
 
     def _heard_scored(self, audio: str) -> tuple[str, float]:
         scored = getattr(self.voice, "transcribe_scored", None)
@@ -372,9 +416,12 @@ class Talk:
                                "why": why, "confidence": round(float(confidence), 2)})
 
     def hear_text(self, device: str, heard: str, *, want_audio: Any = True,
-                  confidence: float = 0.0, addressed: bool = False) -> dict[str, Any]:
+                  confidence: float = 0.0, addressed: bool = False, interrupt: bool = False) -> dict[str, Any]:
+        """interrupt: he said this while NOVA was speaking and the device stopped NOVA's voice for
+        it. {"ignored": true} tells the device it wasn't for NOVA (it carries on speaking);
+        {"stopped": true} that he only wanted quiet; anything else is NOVA's answer to it."""
         from nova.brain.address import strip_address
-        from nova.hub.conversation import is_closer
+        from nova.hub.conversation import is_closer, is_stop
         from nova.security.tiers import ArmedBy
 
         session = self._session(f"device-{device}")
@@ -394,15 +441,26 @@ class Talk:
             command = strip_address(heard, names)
             why = "said 'Nova'"
             now = time.monotonic()
+            if interrupt and is_stop(heard if command is None else command, names):
+                # "stop", "okay, got it": he wants quiet, not an answer. The conversation stays open.
+                self._log_heard(device, heard, "stopped NOVA mid-reply", confidence)
+                self._cancel_speech(session)
+                self._face("listening", f"your {device}")
+                if self._open_s() > 0:
+                    session.replied_at = now
+                    session.convo_until = now + self._open_s()
+                return {"heard": heard, "say": "", "stopped": True, "awaiting": False}
             if command is None and addressed:
                 command, why = heard, "talk key held"
             elif command is None and now < session.follow_until:
                 command, why = heard, "right after a bare 'Nova'"
-            elif command is None and now < session.convo_until:
+            elif command is None and (now < session.convo_until or (interrupt and self._open_s() > 0)):
+                # talking over NOVA is part of the conversation even if its minute has run out
                 if is_closer(heard, names):
                     return self._close(session, heard, want_audio)
                 if self._for_nova(session, heard, now):
-                    command, why = heard, "conversation: judged to be for NOVA"
+                    command, why = heard, ("cut in on NOVA: judged to be for NOVA" if interrupt
+                                           else "conversation: judged to be for NOVA")
             session.follow_until = 0.0
             if command is None:
                 return {"ignored": True}
@@ -419,7 +477,8 @@ class Talk:
             heard = command
         kind, words = asyncio.run_coroutine_threadsafe(self._next(session), self._loop).result(REPLY_WAIT_S + 5)
         self._converse(session, heard, words)
-        return self._out(heard, words, awaiting=kind == "ask", want_audio=want_audio, pre=session.prespeak)
+        return self._out(heard, words, awaiting=kind == "ask", want_audio=want_audio, pre=session.prespeak,
+                         session=session)
 
     # --- conversation mode (ADR 0029) -----------------------------------------
 
@@ -554,6 +613,7 @@ class Talk:
         if session.prespeak is not None:
             session.prespeak.close()
         session.prespeak = None
+        self._cancel_speech(session)      # a new turn: the voice stops making the rest of the last reply
         channel = channel or _PageChannel(session)
         session.dry_calls = [] if dry_run else None
         if dry_run:
@@ -580,37 +640,57 @@ class Talk:
             return "done", "That's taking too long; I'll keep going and tell you when it's done."
 
     def _out(self, heard: str, words: str, *, awaiting: bool, want_audio: Any,
-             pre: _Prespeak | None = None) -> dict[str, Any]:
-        """The reply. Long ones are spoken in pieces (2026-11-25): the first
-        sentence is synthesized now and returned with the words; the rest are
-        synthesized in the background while it plays, and fetched in order
-        with more(). Short replies are one piece, exactly as before."""
+             pre: _Prespeak | None = None, session: _Session | None = None) -> dict[str, Any]:
+        """The reply. It is spoken in pieces (2026-11-25): the first clause is
+        synthesized now (often already made while Claude was writing) and
+        returned with the words; the rest are synthesized in the background
+        while it plays, and fetched in order with more(). The words go on the
+        hub's face when the first sound is ready, not seconds before it."""
         out: dict[str, Any] = {"heard": heard, "say": words, "awaiting": awaiting}
         if words:
             self._said.append((time.monotonic(), words))
-        self._face("speaking", words)
         if want_audio is not False and self.voice_ready() and words:
             parts = split_speech(words)
             try:
                 tv = time.monotonic()
-                first = (pre.take(parts[0]) if pre is not None else None) or self.voice.speak(parts[0])
+                first = (pre.take(parts[0]) if pre is not None else None) \
+                    or self.voice.speak(voiced(parts[0], last=len(parts) == 1))
                 out["audio"] = base64.b64encode(first).decode("ascii")
                 out.setdefault("ms", {})["voice"] = int((time.monotonic() - tv) * 1000)
             except Exception as exc:  # noqa: BLE001 -- the words still arrive
                 _log.warning("speech failed (%s)", type(exc).__name__)
+                self._face("speaking", words)
                 return out
+            self._face("speaking", words)
             if len(parts) > 1:
                 out["more"] = self._speech_job(parts[1:], pre)
                 out["parts"] = len(parts) - 1
+                if session is not None:
+                    session.speech = out["more"]
             elif pre is not None:
                 pre.close()
+        else:
+            self._face("speaking", words)
         return out
+
+    def _cancel_speech(self, session: _Session) -> None:
+        """Stop making the voice for the rest of a reply nobody will hear (he cut in, or moved on):
+        the voice is one at a time, and the next reply's first words shouldn't queue behind it."""
+        jid, session.speech = session.speech, None
+        if jid is None:
+            return
+        with self._guard:
+            job = self._speech.get(jid)
+        if job is not None:
+            with job["cond"]:
+                job["cancelled"] = True
+                job["cond"].notify_all()
 
     # --- the rest of a long reply's speech ------------------------------------
 
     def _speech_job(self, parts: list[str], pre: _Prespeak | None = None) -> str:
         jid = secrets.token_hex(8)
-        job = {"parts": [None] * len(parts), "cond": threading.Condition(), "at": time.monotonic()}
+        job = {"parts": [None] * len(parts), "cond": threading.Condition(), "at": time.monotonic(), "cancelled": False}
         with self._guard:
             now = time.monotonic()
             for k in [k for k, v in self._speech.items() if now - v["at"] > SPEECH_KEEP_S]:
@@ -621,9 +701,11 @@ class Talk:
 
         def run() -> None:
             for i, text in enumerate(parts):
+                if job["cancelled"]:
+                    break
                 try:
                     later = getattr(self.voice, "speak_later", self.voice.speak)
-                    audio = (pre.take(text) if pre is not None else None) or later(text)
+                    audio = (pre.take(text) if pre is not None else None) or later(voiced(text, last=i == len(parts) - 1))
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("speech failed (%s)", type(exc).__name__)
                     audio = b""
@@ -648,8 +730,10 @@ class Talk:
         if job is None or not 0 <= part < len(job["parts"]):
             raise HubError("no such speech")
         with job["cond"]:
-            job["cond"].wait_for(lambda: job["parts"][part] is not None, timeout=SPEECH_WAIT_S)
+            job["cond"].wait_for(lambda: job["parts"][part] is not None or job["cancelled"], timeout=SPEECH_WAIT_S)
             audio = job["parts"][part]
+            if audio is None and job["cancelled"]:
+                return {"audio": "", "last": True}      # he cut in: there is no more of this reply
         if audio is None:
             raise HubError("still speaking that; ask again")
         return {"audio": base64.b64encode(audio).decode("ascii") if audio else "",

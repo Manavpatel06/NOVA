@@ -161,10 +161,12 @@ class Link:
     def more(self, speech_id: str, part: int) -> dict:
         return self._post("/v1/talk/more", {"id": speech_id, "part": part}, 40.0)
 
-    def hear(self, pcm16: bytes, addressed: bool = False) -> dict:
+    def hear(self, pcm16: bytes, addressed: bool = False, interrupt: bool = False) -> dict:
         body = {"device": self.device, "audio": base64.b64encode(pcm16).decode("ascii")}
         if addressed:
             body["addressed"] = True   # said with the talk key held (ADR 0036)
+        if interrupt:
+            body["interrupt"] = True   # said over NOVA's voice, which stopped for it (ADR 0041)
         return self._post("/v1/link/hear", body, 200.0)
 
 
@@ -233,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
                 _log.warning("The talk key %r isn't one NOVA Link knows (or this isn't Windows); "
                              "say \"Nova, ...\" instead", config.hub.talk_key)
         ears = Ears(link.hear, listening=lambda: link.connected, more=link.more, held=held,
+                    barge_in=config.hub.barge_in,
                     silence_ms=config.wake.vad_silence_ms, max_ms=config.wake.max_utterance_ms,
                     min_speech_ms=config.wake.min_speech_ms)
         threading.Thread(target=ears.run, args=(stop_thread,), name="ears", daemon=True).start()

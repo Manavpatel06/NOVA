@@ -41,28 +41,29 @@ class _Spawner:
     ("Gmail isn't responding", 2026-11-29; "killed by signal 9", 2026-11-30)."""
 
     def __init__(self) -> None:
-        self._jobs: "queue.Queue[tuple[tuple, dict, dict, threading.Event]]" = queue.Queue()
+        self._jobs: "queue.Queue[tuple[Any, dict, threading.Event]]" = queue.Queue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
 
-    def popen(self, *args: Any, **kwargs: Any) -> subprocess.Popen:
+    def run(self, start: Any) -> Any:
+        """Call `start()` (the one Popen, written out where it is used) on the long-lived thread."""
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._run, name="mcp-spawn", daemon=True)
+                self._thread = threading.Thread(target=self._loop, name="mcp-spawn", daemon=True)
                 self._thread.start()
         box: dict[str, Any] = {}
         done = threading.Event()
-        self._jobs.put((args, kwargs, box, done))
+        self._jobs.put((start, box, done))
         done.wait()
         if "error" in box:
             raise box["error"]
         return box["proc"]
 
-    def _run(self) -> None:
+    def _loop(self) -> None:
         while True:
-            args, kwargs, box, done = self._jobs.get()
+            start, box, done = self._jobs.get()
             try:
-                box["proc"] = subprocess.Popen(*args, **kwargs)
+                box["proc"] = start()
             except BaseException as exc:  # noqa: BLE001 -- handed to the caller
                 box["error"] = exc
             done.set()
@@ -93,8 +94,9 @@ class McpClient:
     def start(self, timeout: float = START_TIMEOUT_S) -> None:
         argv = list(self.argv)
         self._eof = False
-        self._proc = _SPAWNER.popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, env=self.env, cwd=self.cwd, bufsize=0, shell=False)
+        self._proc = _SPAWNER.run(lambda: subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env, cwd=self.cwd,
+            bufsize=0, shell=False))
         threading.Thread(target=self._read, name=f"mcp-{self.name}", daemon=True).start()
         threading.Thread(target=self._drain_stderr, name=f"mcp-{self.name}-err", daemon=True).start()
         result = self.request("initialize", {

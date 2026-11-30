@@ -230,10 +230,12 @@ def _hub_ears(config, talk) -> None:
         return
     from nova.ears import Ears
 
-    def send(pcm16: bytes) -> dict:
-        return talk.hear({"device": "hub", "audio": base64.b64encode(pcm16).decode("ascii")})
+    def send(pcm16: bytes, addressed: bool = False, interrupt: bool = False) -> dict:
+        return talk.hear({"device": "hub", "audio": base64.b64encode(pcm16).decode("ascii"),
+                          "addressed": addressed, "interrupt": interrupt})
 
     ears = Ears(send, silence_ms=config.wake.vad_silence_ms, max_ms=config.wake.max_utterance_ms,
+                barge_in=config.hub.barge_in,
                 min_speech_ms=config.wake.min_speech_ms,
                 more=lambda sid, part: talk.more({"id": sid, "part": part}))
     threading.Thread(target=ears.run, args=(threading.Event(),), name="hub-ears", daemon=True).start()

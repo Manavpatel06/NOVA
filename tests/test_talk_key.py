@@ -33,7 +33,7 @@ def _frame(ms=50):
 def _ears(held):
     sent = []
     ears = Ears(lambda *a: sent.append(a) or {}, held=lambda: held["down"])
-    ears.feed = lambda pcm, addressed=False: sent.append((len(pcm), addressed))   # no worker thread here
+    ears.feed = lambda pcm, addressed=False, interrupt=False: sent.append((len(pcm), addressed))   # no worker thread here
     return ears, sent
 
 

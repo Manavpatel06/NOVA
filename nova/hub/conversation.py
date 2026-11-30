@@ -58,6 +58,21 @@ def words(text: str) -> list[str]:
     return _WORD.findall((text or "").lower().replace("’", "'"))
 
 
+#: said over NOVA's voice, these only ask for quiet (ADR 0041): NOVA stops and says nothing
+STOPPERS = frozenset({
+    "stop", "stop it", "stop stop", "okay stop", "ok stop", "please stop", "stop talking", "stop there",
+    "wait", "wait wait", "hold on", "hang on", "one second", "one sec", "enough", "that's enough", "thats enough",
+    "okay okay", "ok ok", "got it", "i got it", "okay got it", "ok got it", "never mind", "nevermind",
+    "quiet", "be quiet", "shut up", "shush", "cancel", "skip it", "skip", "that's fine", "thats fine",
+})
+
+
+def is_stop(text: str, names: "list[str] | tuple[str, ...]" = ("nova",)) -> bool:
+    """A whole sentence that, said while NOVA is talking, only means "stop talking"."""
+    w = [x for x in words(text) if x not in {n.lower() for n in names}]
+    return " ".join(w) in STOPPERS or " ".join(w) in CLOSERS
+
+
 def is_closer(text: str, names: "list[str] | tuple[str, ...]" = ("nova",)) -> bool:
     """A whole sentence that ends the conversation ("thanks", "that's all, Nova")."""
     w = [x for x in words(text) if x not in {n.lower() for n in names}]

@@ -571,6 +571,9 @@ class HubConfig:
     #: "ctrl+alt+space", "f9"... "" = off.
     talk_key: str = "right ctrl"
     log_money: bool = False      # "Nova, log ..." refuses money unless Manav turns this on (ADR 0040)
+    #: Talking over NOVA (or pressing the talk key) stops its voice and takes what he says
+    #: (ADR 0041). False: the mic is ignored while NOVA speaks, as before.
+    barge_in: bool = True
 
 
 @dataclass(frozen=True)
