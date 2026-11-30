@@ -231,7 +231,7 @@ class Ears:
             self._stoppable = False
         self._busy = threading.Event()
         self._deaf_until = 0.0
-        self._work: "queue.Queue[tuple[bytes, bool, bool] | None]" = queue.Queue(maxsize=2)
+        self._work: "queue.Queue[tuple | None]" = queue.Queue(maxsize=2)
         # cutting in while NOVA speaks (ADR 0041)
         self._barge_in = barge_in
         self._guard = guard
@@ -370,6 +370,34 @@ class Ears:
         except queue.Full:
             pass
 
+    def say(self, speech_id: str, parts: int) -> bool:
+        """NOVA speaks first (ADR 0043): play a line the hub has made, piece by piece. False when
+        this isn't the moment: he is being heard or answered, or just cut NOVA off."""
+        if self._more is None or parts < 1 or self._busy.is_set() or self._cut is not None or self._holding:
+            return False
+        try:
+            self._busy.set()
+            self._work.put_nowait(("say", speech_id, min(parts, 50)))
+        except queue.Full:
+            return False
+        return True
+
+    def _fetch(self, reply: _Reply, speech_id: str, first: int, count: int) -> None:
+        """Get pieces first..first+count-1 of a reply in the background, as they are made."""
+        def fetch() -> None:
+            for i in range(first, first + count):
+                if reply.dropped:
+                    break
+                try:
+                    got = self._more(speech_id, i)
+                    reply.add(base64.b64decode(got.get("audio") or ""))
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("Couldn't get the rest of NOVA's reply (%s)", type(exc).__name__)
+                    break
+            reply.finish()
+
+        threading.Thread(target=fetch, name="ears-more", daemon=True).start()
+
     def _worker(self, stop: threading.Event) -> None:
         while not stop.is_set():
             try:
@@ -380,6 +408,10 @@ class Ears:
             try:
                 if item is None:
                     self._carry_on()
+                elif item[0] == "say":
+                    reply = _Reply()
+                    self._fetch(reply, item[1], 0, item[2])
+                    self._speak(reply, 0)
                 else:
                     self.handle(*item)
             finally:
@@ -414,19 +446,7 @@ class Ears:
         reply.add(base64.b64decode(audio))
         rest = out.get("parts") if isinstance(out.get("parts"), int) else 0
         if self._more is not None and isinstance(out.get("more"), str) and rest > 0:
-            def fetch() -> None:
-                for i in range(min(rest, 50)):
-                    if reply.dropped:
-                        break
-                    try:
-                        got = self._more(out["more"], i)
-                        reply.add(base64.b64decode(got.get("audio") or ""))
-                    except Exception as exc:  # noqa: BLE001
-                        _log.warning("Couldn't get the rest of NOVA's reply (%s)", type(exc).__name__)
-                        break
-                reply.finish()
-
-            threading.Thread(target=fetch, name="ears-more", daemon=True).start()
+            self._fetch(reply, out["more"], 0, min(rest, 50))
         else:
             reply.finish()
         self._speak(reply, 0)

@@ -49,6 +49,8 @@ class Link:
         self._announced = False
         self.connected = False
         self.restart = False   # set after an upgrade is installed here
+        self.ears: Any = None  # set when this laptop listens: lets NOVA speak first (ADR 0043)
+        self.watch: Any = None # focus mode's look at the front window (nova/focus_watch.py)
 
     def _post(self, path: str, body: dict, timeout: float) -> dict:
         return self.egress.post_json(f"https://{self.host}{path}", body, headers={}, timeout=timeout)
@@ -67,6 +69,10 @@ class Link:
             body: dict[str, Any] = {"device": self.device, "wait": POLL_WAIT_S}
             if not self._announced:
                 body["skills"] = self.skill_names()
+            if self.watch is not None:
+                seen = self.watch.take()       # seconds of work / off / away, nothing else (ADR 0043)
+                if seen:
+                    body["focus"] = seen
             try:
                 out = await asyncio.to_thread(self._post, "/v1/link/poll", body, POLL_WAIT_S + 10)
             except Exception as exc:  # noqa: BLE001 -- hub restarting, Wi-Fi down...
@@ -82,6 +88,8 @@ class Link:
             self.connected = True
             self._announced = True
             backoff = 2.0
+            if self.watch is not None and isinstance(out, dict):
+                self.watch.set(out.get("focus") is True)   # look at the screen only while a session is on
             for job in out.get("jobs", []) if isinstance(out, dict) else []:
                 task = asyncio.create_task(self._job(job))
                 running.add(task)
@@ -106,6 +114,11 @@ class Link:
         name, kind, params = job.get("skill"), job.get("kind"), job.get("params")
         if kind == "update":
             return await self._update(params)
+        if kind == "say":      # NOVA speaks first: the words were made on the hub, this only plays them
+            ok = (self.ears is not None and isinstance(params, dict) and isinstance(params.get("id"), str)
+                  and isinstance(params.get("parts"), int) and not isinstance(params.get("parts"), bool)
+                  and self.ears.say(params["id"], params["parts"]))
+            return {"text": "", "success": bool(ok)}
         spec = get_skill(name) if isinstance(name, str) else None
         if spec is None or kind not in ("run", "resolve") or not isinstance(params, dict):
             return {"text": "This laptop can't do that.", "success": False}
@@ -239,6 +252,10 @@ def main(argv: list[str] | None = None) -> int:
                     silence_ms=config.wake.vad_silence_ms, max_ms=config.wake.max_utterance_ms,
                     min_speech_ms=config.wake.min_speech_ms)
         threading.Thread(target=ears.run, args=(stop_thread,), name="ears", daemon=True).start()
+        link.ears = ears
+    from nova.focus_watch import FocusWatch
+
+    link.watch = FocusWatch()
     stop = asyncio.Event()
     try:
         asyncio.run(link.serve(stop))

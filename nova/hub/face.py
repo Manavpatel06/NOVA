@@ -31,6 +31,8 @@ class Face:
         self._seq = 0
         self._open_until = 0.0   # conversation mode (ADR 0029): still listening without the name
         self.devices: Any = None
+        #: () -> {"left": seconds, "what": str, "off": bool} while a focus session is on (ADR 0043), else None
+        self.focus: Any = None
 
     def _set(self, mode: str, **fields: Any) -> None:
         with self._lock:
@@ -70,6 +72,14 @@ class Face:
                    "seq": self._seq}
         devices = self.devices
         out["laptop"] = bool(devices is not None and devices.online("laptop"))
+        if self.focus is not None:
+            try:
+                f = self.focus()
+            except Exception:  # noqa: BLE001 -- the screen never breaks over a session it can't read
+                f = None
+            if f:
+                out["focus"] = {"left": int(f.get("left", 0)), "what": _cap(str(f.get("what", "")))[:60],
+                                "off": f.get("off") is True}
         return out
 
 

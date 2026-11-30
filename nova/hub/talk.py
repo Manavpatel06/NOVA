@@ -673,6 +673,43 @@ class Talk:
             self._face("speaking", words)
         return out
 
+    def announce(self, device: str, text: str, wait_s: float = 8.0) -> bool:
+        """NOVA speaks first (ADR 0043): a nudge or a note said out loud on a device, without
+        him asking. True if the device took it. Never while he is mid-turn there; the
+        conversation stays open after it so he can answer without saying "Nova"."""
+        devices = getattr(self, "devices", None)
+        text = " ".join((text or "").split())[:400]
+        if not text or devices is None or not devices.online(device) or not self.voice_ready():
+            return False
+        session = self._session(f"device-{device}")
+        if session.task is not None and not session.task.done():
+            return False
+        parts = split_speech(text)
+        jid = self._speech_job(parts)
+        fut = devices.submit(device, "say", "", {"id": jid, "parts": len(parts)})
+        try:
+            took = fut.result(wait_s).get("success") is True
+        except Exception:  # noqa: BLE001 -- asleep, busy, gone
+            devices.give_up(fut)
+            took = False
+        if not took:
+            with self._guard:
+                job = self._speech.get(jid)
+            if job is not None:
+                job["cancelled"] = True        # nobody will fetch it: stop making it
+            return False
+        self._said.append((time.monotonic(), text))
+        self._face("speaking", text)
+        session.speech = jid
+        open_s = self._open_s()
+        if open_s > 0:
+            from nova.hub.conversation import RECENT
+
+            session.recent = (session.recent + [("NOVA", text)])[-RECENT:]
+            session.replied_at = time.monotonic()
+            session.convo_until = session.replied_at + open_s
+        return True
+
     def _cancel_speech(self, session: _Session) -> None:
         """Stop making the voice for the rest of a reply nobody will hear (he cut in, or moved on):
         the voice is one at a time, and the next reply's first words shouldn't queue behind it."""

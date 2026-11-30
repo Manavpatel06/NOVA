@@ -20,6 +20,8 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
 #heard { text-shadow:0 2px 10px rgba(0,0,0,.8); color:var(--dim); font-size:22px; min-height:1.5em; transition:opacity .6s; }
 #said { text-shadow:0 2px 12px rgba(0,0,0,.8); color:var(--text); font-size:clamp(18px, 3.2vh, 30px); line-height:1.35; margin-top:8px; overflow:hidden; transition:opacity .6s; }
 #devices { position:absolute; bottom:18px; right:32px; color:var(--dim); font-size:14px; }
+#focus { position:absolute; bottom:18px; left:32px; color:var(--teal); font-size:15px; letter-spacing:.12em; text-transform:uppercase; }
+#focus.off { color:#FF6B6B; }
 .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
 .dot.on { background:var(--teal); }
 </style>
@@ -31,6 +33,7 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
   <div id="status">ready</div>
   <div id="talk"><div id="heard"></div><div id="said"></div></div>
   <div id="devices"><span class="dot" id="laptopdot"></span>laptop</div>
+  <div id="focus"></div>
 </div>
 <script nonce="__NONCE__">
 (() => {
@@ -40,6 +43,7 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
   const talkEl = document.getElementById("talk"), statusEl = document.getElementById("status"),
         heardEl = document.getElementById("heard"), saidEl = document.getElementById("said");
   const clockEl = document.getElementById("clock"), dateEl = document.getElementById("date"), dot = document.getElementById("laptopdot");
+  const focusEl = document.getElementById("focus");
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let state = { mode: "idle", heard: "", said: "", seq: -1, laptop: false, source: "" };
   let lastChange = performance.now(), offline = false;
@@ -181,6 +185,12 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
     core.addColorStop(0, "rgba(255,255,255,1)"); core.addColorStop(0.5, `rgba(215,250,255,${0.9 * cur.bright})`);
     core.addColorStop(1, "rgba(110,215,255,0)");
     g.fillStyle = core; g.beginPath(); g.arc(cx, cy, coreR, 0, 6.283); g.fill();
+    if (state.focus) {           // a focus session: a steady ring, red once he has drifted for a minute
+      const frac = Math.max(0.02, Math.min(1, state.focus.left / 3600));
+      g.strokeStyle = state.focus.off ? `rgba(255,90,90,${0.55 + 0.25 * Math.sin(t * 3)})` : "rgba(111,216,255,0.45)";
+      g.lineWidth = state.focus.off ? 5 : 3;
+      g.beginPath(); g.arc(cx, cy, shellR * 2.3, -1.5708, -1.5708 + 6.283 * frac); g.stroke();
+    }
     if (mode === "thinking") {   // a slow bright sweep while it thinks
       g.strokeStyle = "rgba(255,210,140,0.35)"; g.lineWidth = 3;
       g.beginPath(); g.arc(cx, cy, shellR * 2.05, t * 2.2, t * 2.2 + 0.9); g.stroke();
@@ -216,6 +226,11 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
       const quiet = s.mode === "idle" && performance.now() - lastChange > 180000;
       heardEl.style.opacity = saidEl.style.opacity = quiet ? 0 : 1;
       dot.classList.toggle("on", !!s.laptop);
+      if (s.focus) {
+        const mins = Math.max(1, Math.round(s.focus.left / 60));
+        focusEl.textContent = (s.focus.off ? "off task" : "focus") + " · " + mins + " min" + (s.focus.what ? " · " + s.focus.what : "");
+        focusEl.classList.toggle("off", !!s.focus.off);
+      } else { focusEl.textContent = ""; }
     } catch (e) {
       offline = true; statusEl.textContent = "reconnecting";
     }

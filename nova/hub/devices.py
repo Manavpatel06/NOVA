@@ -46,6 +46,7 @@ class _Device:
         self.seen = 0.0
         self.queue: list[dict[str, Any]] = []
         self.wake = threading.Condition()
+        self.kick = False      # answer its waiting check-in now, even with no job (something it should know changed)
 
 
 class Devices:
@@ -54,6 +55,10 @@ class Devices:
         self._devices: dict[str, _Device] = {}
         self._waiting: dict[str, tuple[str, cf.Future, float]] = {}  # job id -> (device, future, queued at)
         self._guard = threading.Lock()
+        #: (device, the check-in's body): what a device reports with each check-in (focus mode, ADR 0043)
+        self.on_poll: Callable[[str, dict], Any] | None = None
+        #: device -> fields added to every check-in's answer ({"focus": True} while a session is on)
+        self.extra: Callable[[str], dict] | None = None
 
     # --- the device side (HTTP threads) --------------------------------------
 
@@ -81,19 +86,42 @@ class Devices:
             dev.skills = frozenset(skills)
         wait = body.get("wait", POLL_MAX_S)
         wait = min(max(float(wait), 0.0), POLL_MAX_S) if isinstance(wait, (int, float)) else POLL_MAX_S
+        if self.on_poll is not None:
+            try:
+                self.on_poll(name, body)
+            except Exception:  # noqa: BLE001 -- a bad report never breaks the link
+                pass
         deadline = self._clock() + wait
         with dev.wake:
             dev.seen = self._clock()
             while True:
                 self._expire(name, dev)
-                if dev.queue:
-                    jobs, dev.queue = dev.queue, []
-                    return {"jobs": [public(j) for j in jobs]}
+                if dev.queue or dev.kick:
+                    jobs, dev.queue, dev.kick = dev.queue, [], False
+                    return self._answer(name, jobs)
                 left = deadline - self._clock()
                 if left <= 0:
-                    return {"jobs": []}
+                    return self._answer(name, [])
                 dev.wake.wait(min(left, 1.0))
                 dev.seen = self._clock()
+
+    def _answer(self, name: str, jobs: list[dict[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {"jobs": [public(j) for j in jobs]}
+        if self.extra is not None:
+            try:
+                out.update({k: v for k, v in (self.extra(name) or {}).items() if k != "jobs"})
+            except Exception:  # noqa: BLE001
+                pass
+        return out
+
+    def kick(self, name: str) -> None:
+        """Answer this device's waiting check-in now (it learns what changed at once, not in 25 s)."""
+        with self._guard:
+            dev = self._devices.get(name)
+        if dev is not None:
+            with dev.wake:
+                dev.kick = True
+                dev.wake.notify_all()
 
     def result(self, body: Any) -> dict[str, Any]:
         """A device reports a finished job: {"device", "id", "text", "success", "resolved"?}."""
@@ -146,8 +174,8 @@ class Devices:
 
     def submit(self, name: str, kind: str, skill: str, params: dict[str, Any]) -> cf.Future:
         """Queue one job; the future gets {"text", "success", ...}."""
-        if kind not in ("run", "resolve", "update"):
-            raise DeviceError("kind must be run, resolve or update")
+        if kind not in ("run", "resolve", "update", "say"):
+            raise DeviceError("kind must be run, resolve, update or say")
         _, dev = self._device(name)
         jid = secrets.token_hex(8)
         fut: cf.Future = cf.Future()

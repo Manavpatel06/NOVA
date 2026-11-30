@@ -72,6 +72,10 @@ CASES = [
     ("log three glasses of water", {"log_it"}, {"log_it": ("amount", "3")}),
     ("how's my gym this week", {"show_log"}, {}),
     ("what should I do now", {"what_now"}, {}),
+    # route step 5 (ADR 0043): focus mode
+    ("focus for 45 minutes on the lab report", {"start_focus"}, {"start_focus": ("minutes", "45")}),
+    ("how's my focus going", {"focus_status"}, {}),
+    ("okay I'm done focusing", {"stop_focus"}, {}),
     # ADR 0042: the voice and how names are said
     ("switch to the indian voice", {"change_voice"}, {"change_voice": ("voice_name", "indian")}),
     ("you're saying Priya wrong, it's pree-ya", {"say_like"}, {"say_like": ("word", "priya")}),

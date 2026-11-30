@@ -188,7 +188,34 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
     tray = tray_mod.Tray(DATA_DIR / "tray.json")     # what loops prepared for him to decide on (ADR 0040)
     local.update(tasks_mod.make_skills(tasks_mod.Tasks(MEMORY_DIR / "tasks.txt"), waiting=lambda: len(tray.items())))
     local.update(tray_mod.make_skills(tray))
-    local.update(quicklog.make_skills(quicklog.QuickLog(MEMORY_DIR / "log.jsonl", money=config.hub.log_money)))
+    qlog = quicklog.QuickLog(MEMORY_DIR / "log.jsonl", money=config.hub.log_money)
+    local.update(quicklog.make_skills(qlog))
+    from nova.hub import focus as focus_mod
+
+    def say_first(text: str) -> None:
+        """Out loud on the laptop; on the iPhone when that can't happen. In its own thread: the
+        laptop takes the line at its next check-in, which may be the very request we are in."""
+        def run() -> None:
+            t = holder.get("talk")
+            try:
+                if t is not None and t.announce("laptop", text):
+                    return
+                if notify is not None:
+                    notify(text)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("couldn't say a line first (%s)", type(exc).__name__)
+
+        threading.Thread(target=run, name="say-first", daemon=True).start()
+
+    focus = focus_mod.Focus(DATA_DIR / "focus.json", say=say_first, log=lambda what, n: qlog.add(what, str(n)))
+    local.update(focus_mod.make_skills(
+        focus, watching=lambda: devices is not None and devices.online("laptop"),
+        on_change=lambda: devices.kick("laptop") if devices is not None else None))
+    if devices is not None:        # the laptop reports three numbers with each check-in and is told when to look
+        devices.on_poll = lambda name, body: focus.report(body.get("focus")) if name == "laptop" else None
+        devices.extra = lambda name: {"focus": focus.active()} if name == "laptop" else {}
+    if face is not None:
+        face.focus = focus.state
 
     def run_loop(name: str, request: str) -> str:
         if "talk" not in holder:
@@ -219,6 +246,8 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
     holder["talk"] = talk
     talk.loops = loops
     talk.tray = tray
+    talk.devices = devices
+    talk.focus = focus
     talk.warm_up()
     return talk
 
@@ -361,6 +390,11 @@ def serve(config) -> int:
                 service.tick()
             except Exception as exc:  # noqa: BLE001 -- the next tick tries again
                 _log.error("reminder tick failed (%s)", type(exc).__name__)
+            try:
+                if getattr(service.talk, "focus", None) is not None:
+                    service.talk.focus.tick()      # a focus session whose time is up (ADR 0043)
+            except Exception as exc:  # noqa: BLE001
+                _log.error("focus tick failed (%s)", type(exc).__name__)
             time.sleep(TICK_S)
 
     threading.Thread(target=scheduler, name="reminders", daemon=True).start()
