@@ -72,6 +72,9 @@ CASES = [
     ("log three glasses of water", {"log_it"}, {"log_it": ("amount", "3")}),
     ("how's my gym this week", {"show_log"}, {}),
     ("what should I do now", {"what_now"}, {}),
+    # ADR 0042: the voice and how names are said
+    ("switch to the indian voice", {"change_voice"}, {"change_voice": ("voice_name", "indian")}),
+    ("you're saying Priya wrong, it's pree-ya", {"say_like"}, {"say_like": ("word", "priya")}),
     ("turn on the evening wrap", {"add_loop"}, {"add_loop": ("name", "evening wrap")}),
     ("every weekday at 6 pm tell me what's left on my list", {"add_loop"}, {"add_loop": ("time", "6")}),
     ("check my school email for anything from my professor", {"google_search_gmail_messages"}, {}),

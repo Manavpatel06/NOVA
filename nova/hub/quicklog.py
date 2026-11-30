@@ -107,7 +107,7 @@ class QuickLog:
 
 
 def make_skills(log: QuickLog) -> dict[str, Any]:
-    from nova.skills.registry import Reply, SkillSpec
+    from nova.skills.registry import OwnWords, Reply, SkillSpec
 
     async def log_it(ctx, what: str, amount: str = ""):
         try:
@@ -130,7 +130,8 @@ def make_skills(log: QuickLog) -> dict[str, Any]:
                         "sleep, a practice session). Habits and counts only: never money, health conditions or "
                         "medication, passwords. Parameters: what (str, two or three plain words, the same words each "
                         "time: 'gym', 'water', 'pages read'), amount (str, optional number: '3').",
-            trusts_input=False, handler=log_it, confirm_phrase="log {what}"),
+            trusts_input=False, handler=log_it, confirm_phrase="log {what}",
+            own_words=OwnWords(cues=frozenset({"log", "logged", "track"}))),
         "show_log": SkillSpec(
             name="show_log", tier=Tier.READ, examples=("how's my gym this week", "how much water did I log today", "show my log"),
             description="Count back what Manav logged with log_it. Parameters: what (str, optional, e.g. 'gym'), "

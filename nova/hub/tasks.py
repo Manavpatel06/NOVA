@@ -139,7 +139,7 @@ def _say_due(due: str, today: date) -> str:
 
 def make_skills(tasks: Tasks, waiting: Any = None) -> dict[str, Any]:
     """`waiting`: how many things are in the tray (ADR 0040), if there is one."""
-    from nova.skills.registry import Reply, SkillSpec
+    from nova.skills.registry import OwnWords, Reply, SkillSpec
 
     async def what_now(ctx):
         todo = tasks.open()
@@ -192,7 +192,8 @@ def make_skills(tasks: Tasks, waiting: Any = None) -> dict[str, Any]:
             name="add_task", tier=Tier.ACT, examples=("add buy milk to my list", "put call the bank on my tasks for tomorrow"),
             description="Add one thing to Manav's task list. Parameters: task (str, short), due (str, optional: "
                         "today, tomorrow, a weekday name, or YYYY-MM-DD). For a timed nudge use remind_me instead.",
-            trusts_input=False, handler=add_task, confirm_phrase="add {task} to your list"),
+            trusts_input=False, handler=add_task, confirm_phrase="add {task} to your list",
+            own_words=OwnWords(cues=frozenset({"list", "task", "tasks", "todo", "todos"}))),
         "list_tasks": SkillSpec(
             name="list_tasks", tier=Tier.READ, examples=("what's on my list", "what's left today", "read me my tasks"),
             description="Manav's open tasks (soonest due first) and how many he finished today.",
@@ -200,5 +201,7 @@ def make_skills(tasks: Tasks, waiting: Any = None) -> dict[str, Any]:
         "finish_task": SkillSpec(
             name="finish_task", tier=Tier.ACT, examples=("I finished the report", "tick off buy milk", "mark call the bank done"),
             description="Mark one task on Manav's list as done. Parameter: task (str, a few words of it).",
-            trusts_input=False, handler=finish_task, confirm_phrase="mark {task} as done"),
+            trusts_input=False, handler=finish_task, confirm_phrase="mark {task} as done",
+            own_words=OwnWords(cues=frozenset({"done", "finished", "finish", "tick", "ticked", "cross", "crossed",
+                                               "completed", "complete"}))),
     }

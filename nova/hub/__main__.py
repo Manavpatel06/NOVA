@@ -155,13 +155,19 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
 
     vocab = Vocabulary(DATA_DIR / "vocabulary.txt", names=config.wake.names,
                        apps=list(config.security.allowed_apps), connectors=connectors)
-    voice = HubVoice(stt_model=_stt_model(config), voice=config.tts.voice, prompt=vocab.prompt)
+    from nova.hub import saying as saying_mod
+
+    saying = saying_mod.Saying(DATA_DIR / "saying.json")     # which voice, and how names are said (ADR 0042)
+    chosen = saying.voice() or (config.tts.voice, saying_mod.lang_for(config.tts.voice))
+    voice = HubVoice(stt_model=_stt_model(config), voice=chosen[0], lang=chosen[1], prompt=vocab.prompt,
+                     say_as=saying.say_as)
     missing = voice.missing()
     if missing:
         _log.warning("Talk page is text-only until `nova-hub voice` installs: %s", ", ".join(missing))
     from nova.hub import hub_skills
 
     local = {"apply_upgrade": hub_apply_upgrade(devices, _restart_soon)}
+    local.update(saying_mod.make_skills(saying, voice))
     holder: dict = {}
     from nova.hub import canvas_feed
 

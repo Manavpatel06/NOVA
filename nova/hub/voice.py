@@ -37,11 +37,14 @@ class VoiceUnavailable(RuntimeError):
 
 class HubVoice:
     def __init__(self, *, stt_model: str = "small.en", voice: str = "af_heart", threads: int = 4,
-                 prompt: Any = None) -> None:
+                 prompt: Any = None, lang: str = "en-us", say_as: Any = None) -> None:
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,39}", stt_model or ""):
             raise ValueError(f"not a Whisper model name: {stt_model!r}")
         self.stt_model = stt_model
         self.voice = voice
+        self.lang = lang          # the language the sounds are worked out in (ADR 0042)
+        #: text -> text as it should be said ("Manav" -> "Mahnuv"); nova.hub.saying.Saying.say_as
+        self._say_as = say_as
         self._threads = threads
         #: the words NOVA should hear right (nova.hub.vocabulary.Vocabulary.prompt)
         self._prompt = prompt
@@ -181,8 +184,13 @@ class HubVoice:
         text = " ".join((text or "").split())[:2000]
         if not text:
             return b""
+        if self._say_as is not None:
+            try:
+                text = self._say_as(text)
+            except Exception:  # noqa: BLE001 -- a broken word list never silences NOVA
+                pass
         with self._tts_lock:
-            pcm, rate = self._load_tts().create(text, voice=self.voice, lang="en-us")
+            pcm, rate = self._load_tts().create(text, voice=self.voice, lang=self.lang)
         samples = np.clip(np.asarray(pcm, dtype=np.float32), -1.0, 1.0)
         return to_wav((samples * 32767.0).astype("<i2").tobytes(), int(rate))
 

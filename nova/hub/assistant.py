@@ -276,7 +276,7 @@ class HubAssistant:
 
         armed = getattr(self._channel, "armed_by", ArmedBy.PTT)
         return SkillCtx(config=self.config, ladder=self.ladder, egress=self.egress, armed_by=armed,
-                        origin=Origin.CLAUDE if tainted else Origin.ROUTER)
+                        origin=Origin.CLAUDE if tainted else Origin.ROUTER, said=getattr(self, "_said", ""))
 
     def _dry(self) -> "list | None":
         """A dry run (2026-11-27, accuracy checks): the channel collects what
@@ -287,6 +287,7 @@ class HubAssistant:
 
     async def _turn(self, text: str) -> str:
         dry = self._dry()
+        self._said = "" if dry is not None else text    # his own sentence this turn (ADR 0042); a loop has none
         if dry is not None:
             brains = [b for _n, b in getattr(self.brain, "brains", [("", self.brain)]) if hasattr(b, "_history")]
             real = [(list(b._history), list(b._exchange_taint), b._last_turn_at) for b in brains]

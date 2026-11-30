@@ -20,7 +20,7 @@ tts:
   # fallback is never reached. Flip this when you're working at the
   # same desk NOVA is talking at.
   speak: true
-  voice: af_heart      # Kokoro voice id
+  voice: bf_emma       # Kokoro voice id (British woman: Manav's pick from six samples, 2026-11-30)
   speed: 1.0
 
 security:

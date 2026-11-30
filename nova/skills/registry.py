@@ -205,6 +205,23 @@ class SkillCtx:
     # 2026-10-15: the app's one nova.security.egress.Egress, for skills that
     # fetch from an allowlisted host (weather). None outside the real app.
     egress: Any = None
+    # ADR 0042: the sentence Manav said this turn, as heard (his own words, never
+    # outside text). "" when there is none (a background loop, a dry run).
+    said: str = ""
+
+
+@dataclass(frozen=True)
+class OwnWords:
+    """A small, undoable action that needs no "Nova, confirm" after outside text when Manav's
+    own sentence asked for it (ADR 0042; nova/security/ownwords.py). `cues`: words in his
+    sentence that ask for this kind of thing. `share`: how much of what would be stored must be
+    in what he said (`cue_share` when he used a cue word). `needs`: a parameter that may only
+    be "yes" if he said one of these."""
+
+    cues: frozenset[str] = frozenset()
+    share: float = 0.6
+    cue_share: float = 0.34
+    needs: tuple[tuple[str, frozenset[str]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -263,6 +280,8 @@ class SkillSpec:
     # Connected apps (ADR 0030): the tool's own JSON-schema parameters, used
     # for the brain's tool list instead of "every parameter is a string".
     input_schema: dict[str, Any] | None = None
+    # ADR 0042: see OwnWords. None (almost every skill): the usual rule, no exception.
+    own_words: OwnWords | None = None
 
     async def invoke(self, ctx: SkillCtx, **params: Any) -> Reply:
         # Layer 2 of docs/SECURITY_SPEC.md §1.3: the skill-parameter binder's
@@ -353,6 +372,15 @@ class SkillSpec:
         # proposal, not just a direct authorize() call.
         floor = Tier.CONFIRM if ctx.origin is Origin.CLAUDE else None
         origin = ctx.origin.value if ctx.origin is Origin.CLAUDE else None
+        # ADR 0042 (Manav, 2026-11-30): a small undoable action that the sentence he just said
+        # asked for is his action, not the outside text's, and is not raised to CONFIRM. Still
+        # audited with its origin; everything else a model proposes after outside text still is.
+        if floor is not None and self.own_words is not None:
+            from nova.security.ownwords import his_own
+
+            if his_own(self, params, ctx.said):
+                floor = None
+                logger.info("skill '%s': asked for in his own words; no confirmation needed", self.name)
 
         # Every caller of a skill goes through here, so this is the one place
         # that enforces the permission ladder and produces an audit record
@@ -420,6 +448,7 @@ def skill(
     confirm_phrase: str | None = None,
     catch_all_patterns: list[str] | None = None,
     untrusted_output: bool = False,
+    own_words: OwnWords | None = None,
 ) -> Callable[[Handler], Handler]:
     """Decorator: registers `name` in the module-level registry at import
     time. Raises SkillError on a duplicate name, an empty examples list, an
@@ -482,6 +511,7 @@ def skill(
             confirm_phrase=confirm_phrase,
             catch_all_patterns=tuple(catch_all),
             untrusted_output=untrusted_output,
+            own_words=own_words,
         )
         return handler
 

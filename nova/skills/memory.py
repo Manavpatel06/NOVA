@@ -11,7 +11,7 @@ import asyncio
 from nova.log import get_logger
 from nova.memory.store import default_store
 from nova.security.tiers import Tier
-from nova.skills.registry import Reply, SkillCtx, skill
+from nova.skills.registry import OwnWords, Reply, SkillCtx, skill
 
 logger = get_logger("skills.memory")
 
@@ -27,6 +27,9 @@ logger = get_logger("skills.memory")
     trusts_input=False,
     patterns=[r"remember (?:that )?(?P<fact>.{3,200})"],
     confirm_phrase="remember that {fact}",
+    # ADR 0042: a fact made of what he just said is saved without asking, even after NOVA read
+    # his mail. No cue word: "remember" in his sentence must not let an email choose the fact.
+    own_words=OwnWords(share=0.6),
 )
 async def remember(ctx: SkillCtx, fact: str) -> Reply:
     try:

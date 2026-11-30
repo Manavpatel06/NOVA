@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from nova.brain.hub_tier import HubUnavailable, hub_post
 from nova.log import get_logger
 from nova.security.tiers import Tier
-from nova.skills.registry import Reply, SkillCtx, skill
+from nova.skills.registry import OwnWords, Reply, SkillCtx, skill
 from nova.when import parse_duration, parse_when, say_when
 
 logger = get_logger("skills.reminders")
@@ -40,6 +40,10 @@ def _note(alerts_ready: bool) -> str:
                  "rings through silent mode until he taps it), call ('yes' only if he asks NOVA to call/phone him "
                  "then: NOVA also phones him, when phone calls are set up)."),
     trusts_input=False,
+    # ADR 0042: "remind me ..." is his own request; a phone call or an urgent ring only if he said so
+    own_words=OwnWords(cues=frozenset({"remind", "reminder", "reminders", "wake", "alarm", "nudge"}),
+                       needs=(("call", frozenset({"call", "phone", "ring"})),
+                              ("urgent", frozenset({"urgent", "important", "urgently"})))),
     patterns=[
         # "remind me tomorrow at 9 to ..." first, so its time isn't read as the task
         rf"remind me (?P<when>{_WHEN}) (?:to |about )(?P<text>.+)",
@@ -74,6 +78,7 @@ async def remind_me(ctx: SkillCtx, text: str, when: str, urgent: str = "", call:
     description=("Start a timer that rings Manav's iPhone when it's done. One param: duration, as he said it "
                  "('10 minutes', 'an hour and a half')."),
     trusts_input=False,
+    own_words=OwnWords(cues=frozenset({"timer", "timers", "countdown"})),
     patterns=[
         r"(?:set|start)(?: me)? (?:a |an )?timer for (?P<duration>.+)",
         r"(?:set|start)(?: me)? (?:a |an )?(?P<duration>.+?) timer",
