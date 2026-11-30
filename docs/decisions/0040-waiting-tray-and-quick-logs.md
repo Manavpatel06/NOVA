@@ -1,4 +1,4 @@
-# 0040 — The "what's waiting?" tray, inbox triage and quick logs
+# 0040 — Your day: the "what's waiting?" tray, inbox triage, wrap and review, quick logs
 
 Date: 2026-11-30. Status: built; not yet run on the hub. Route step 4.
 
@@ -34,9 +34,15 @@ replies to everything" still only looks things up.
 "How's my gym this week" counts them back (`show_log`, READ). Money is refused unless `hub.log_money` is turned on
 in the config; passwords, PINs and long numbers are refused always, by the same check memory uses.
 
+## The rest of the day
+- **Evening wrap** and **weekly review** are ready-made loops, off until asked for: "Nova, turn on the evening wrap"
+  (9 pm daily: what got done, what is left, tomorrow's first thing) and "turn on the weekly review" (Sunday 6 pm:
+  the week from the log, what slipped, three things for next week). `add_loop` needs only the name for these; a
+  time or days he gives wins. Like every loop they only look things up.
+- **"What should I do now?"** (`what_now`, READ): his open tasks and the tray count, and it tells NOVA to check the
+  rest of today's calendar and Canvas before naming one thing.
+
 ## Not built
-- An evening wrap is not on by default: "Nova, every evening at nine tell me what's left and what I logged" makes
-  it with `add_loop`.
 - The tray does not show the draft's body by voice (it would be long); the draft itself is in Gmail's Drafts once
   he says to make it.
 

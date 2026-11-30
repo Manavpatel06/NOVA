@@ -54,12 +54,27 @@ BRIEFING_WHAT = (
     "many things are waiting in his tray (whats_waiting; the count only). "
     "Then write what you will say to him: most urgent first, under 130 words, plain spoken sentences, no lists. "
     "If a source can't be reached, say so in a few words and carry on.")
+WRAP = "evening wrap"
+WRAP_WHAT = (
+    "Prepare Manav's evening wrap. Look up, with your tools: his task list (what he finished today and what is "
+    "still open); what he logged today (show_log, days 1); tomorrow's calendar events on both accounts; and what is "
+    "due on Canvas tomorrow. Then write what you will say to him: what got done, what is left, and the first thing "
+    "tomorrow; under 90 words, plain spoken sentences, no lists.")
+REVIEW = "weekly review"
+REVIEW_WHAT = (
+    "Prepare Manav's weekly review. Look up, with your tools: his open tasks and which are overdue; what he logged "
+    "in the last 7 days (show_log, days 7); next week's calendar events on both accounts; and what is due on Canvas "
+    "in the next 7 days. Then write what you will say to him: how the week went going by the log, what slipped, and "
+    "the three things that matter most next week; under 130 words, plain spoken sentences, no lists.")
 TRIAGE = "inbox triage"
 TRIAGE_WHAT = (
     "Go through Manav's unread email from the last day on both accounts. For each message from a real person that "
     "needs a reply from him, prepare a short, polite draft reply in his voice (make a Gmail draft on the account it "
     "came to). For each thing he has to do by a date, add a task with its due date. At most five things in all; "
     "skip newsletters, receipts and anything automatic. Then write two sentences on what you prepared.")
+#: loops that can be turned on by name alone: name -> (what, default time, default days)
+READY_MADE = {BRIEFING: (BRIEFING_WHAT, None, "daily"), WRAP: (WRAP_WHAT, "21:00", "daily"),
+              REVIEW: (REVIEW_WHAT, "18:00", "sunday")}
 PREFIX = ("[Background loop \"{name}\": Manav is not here right now. Use only tools that look things up; do not "
           "send, create, change or remember anything. Write what NOVA will say to him when he asks.]\n")
 PREFIX_STAGE = ("[Background loop \"{name}\": Manav is not here right now. Look things up freely. When something "
@@ -166,23 +181,25 @@ class Loops:
 
     def add(self, name: str, at: str, days: str, what: str) -> dict[str, Any]:
         name = " ".join((name or "").lower().split())
-        when = parse_at(at)
+        ready = READY_MADE.get(name)          # (what, time, days): said by name alone, it uses these
+        when = parse_at(at) if (at or "").strip() or ready is None else ready[1]
         if not NAME_RE.fullmatch(name):
             raise ValueError("give it a short name in plain words")
         if when is None:
             raise ValueError("I need a time like 8, 8:30 or 6 pm")
+        days = (days or "").strip() or (ready[2] if ready else "daily")
         if parse_days(days) is None:
             raise ValueError("the days are daily, weekdays, weekends, or names like mon,wed,fri")
         what = " ".join((what or "").split())
-        if name == BRIEFING and not what:
-            what = BRIEFING_WHAT
+        if ready and not what:
+            what = ready[0]
         if len(what) < 5:
             raise ValueError("say what to prepare")
         with self._lock:
             loops = self.all()
             if name not in loops and len(loops) >= MAX_LOOPS:
                 raise ValueError("that's as many as I keep; remove one first")
-            loops[name] = {"at": when, "days": (days or "daily").strip().lower(), "what": what[:1200], "on": True,
+            loops[name] = {"at": when, "days": days.lower(), "what": what[:1200], "on": True,
                            "stage": bool(loops.get(name, {}).get("stage"))}   # only the built-in triage prepares
             self._save(loops)
             return loops[name]
@@ -299,11 +316,12 @@ def make_skills(loops: Loops) -> dict[str, Any]:
         return Reply(text="Nothing is prepared yet today. Put it together now with your look-up tools and say it: "
                           + loops.all()[name]["what"])
 
-    async def add_loop(ctx, name: str, time: str, what: str = "", days: str = "daily"):
+    async def add_loop(ctx, name: str, time: str = "", what: str = "", days: str = ""):
         try:
             loop = loops.add(name, time, days, what)
         except ValueError as exc:
             return Reply(text=f"I couldn't set that up: {exc}.", success=False)
+        name = " ".join((name or "").lower().split())
         return Reply(text=f"Okay: {name}, {loop['days']} at {loop['at']}. I'll tell your iPhone when it's ready.")
 
     async def list_loops(ctx):
@@ -331,7 +349,9 @@ def make_skills(loops: Loops) -> dict[str, Any]:
             description="Schedule something NOVA prepares by itself and tells Manav is ready. Parameters: name (str, "
                         "short, e.g. 'evening wrap'; 'morning briefing' changes the briefing), time (str: 8, 8:30, "
                         "6 pm), what (str: what to look up and say; not needed for the morning briefing), days (str: "
-                        "daily, weekdays, weekends or mon,wed,fri). Loops only look things up; they never send or change.",
+                        "daily, weekdays, weekends or mon,wed,fri). Ready-made, needing only the name: 'evening wrap' "
+                        "(9 pm daily: done, left, tomorrow) and 'weekly review' (Sunday 6 pm). Loops only look things "
+                        "up; they never send or change.",
             trusts_input=False, handler=add_loop, confirm_phrase="schedule {name} at {time}"),
         "list_loops": SkillSpec(
             name="list_loops", tier=Tier.READ, examples=("what do you do by yourself", "what's scheduled"),

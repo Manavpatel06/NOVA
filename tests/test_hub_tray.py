@@ -270,3 +270,51 @@ async def test_the_log_skills(tmp_path):
     assert not refused.success and "money" in refused.text
     assert (await skills["show_log"].handler(None, what="gym", days="today")).text.startswith("Logged in the last 7 days: gym: 2 times")
     assert (await skills["show_log"].handler(None, days="1")).text == "Logged today: gym: 2 times."
+
+
+# --- the day: ready-made loops, "what should I do now" ----------------------------------
+
+async def test_the_evening_wrap_and_weekly_review_turn_on_by_name(tmp_path):
+    loops, _ = _loops(tmp_path, {"t": datetime(2026, 11, 30, 7, 0)})
+    add = L.make_skills(loops)["add_loop"]
+    said = await add.handler(None, name="Evening Wrap")
+    assert said.success and said.text.startswith("Okay: evening wrap, daily at 21:00.")
+    assert loops.all()[L.WRAP]["what"] == L.WRAP_WHAT and loops.all()[L.WRAP]["stage"] is False
+    assert (await add.handler(None, name="weekly review")).success
+    assert (loops.all()[L.REVIEW]["at"], loops.all()[L.REVIEW]["days"]) == ("18:00", "sunday")
+    assert (await add.handler(None, name="weekly review", time="5 pm", days="saturday")).success      # his own time wins
+    assert (loops.all()[L.REVIEW]["at"], loops.all()[L.REVIEW]["days"]) == ("17:00", "saturday")
+    assert (await add.handler(None, name="morning briefing", time="7:30")).success
+    assert loops.all()[L.BRIEFING]["what"] == L.BRIEFING_WHAT
+    for bad in ({"name": "lunch check"}, {"name": "lunch check", "time": "noonish", "what": "tell me the weather"}):
+        assert not (await add.handler(None, **bad)).success       # anything else still needs a time and a what
+
+
+def test_the_weekly_review_runs_on_its_day_only(tmp_path):
+    now, said = {"t": datetime(2026, 12, 5, 18, 5)}, []             # a Saturday
+    loops, ran = _loops(tmp_path, now, said)
+    loops.add(L.REVIEW, "", "", "")
+    assert loops.tick() == []
+    now["t"] = datetime(2026, 12, 6, 18, 5)                         # Sunday
+    assert loops.tick() == [L.REVIEW] and "show_log" in ran[0][1]
+    assert said == ["Your weekly review is ready. Say: Nova, what did weekly review find."]
+
+
+async def test_what_should_i_do_now(tmp_path):
+    from datetime import date
+
+    from nova.hub import tasks as TK
+
+    tasks = TK.Tasks(tmp_path / "tasks.txt", today=lambda: date(2026, 11, 30))
+    tray = T.Tray(tmp_path / "tray.json")
+    spec = TK.make_skills(tasks, waiting=lambda: len(tray.items()))["what_now"]
+    assert spec.tier is Tier.READ
+    assert (await spec.handler(None)).text.startswith("Open tasks, most urgent first: nothing on the list. Now look up")
+    tasks.add("Finish the lab report", "today")
+    tasks.add("Buy milk")
+    tray.stage("inbox triage", [DRAFT])
+    said = (await spec.handler(None)).text
+    assert "Finish the lab report (today); Buy milk." in said and "1 prepared thing is waiting" in said
+    assert "ONE thing" in said
+    broken = TK.make_skills(tasks, waiting=lambda: 1 / 0)["what_now"]
+    assert "waiting" not in (await broken.handler(None)).text.split("Now look up")[0]     # a broken count is left out

@@ -175,16 +175,13 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
 
     from nova import MEMORY_DIR
     from nova.hub import loops as loops_mod
+    from nova.hub import quicklog
     from nova.hub import tasks as tasks_mod
-
-    local.update(tasks_mod.make_skills(tasks_mod.Tasks(MEMORY_DIR / "tasks.txt")))
-
     from nova.hub import tray as tray_mod
 
     tray = tray_mod.Tray(DATA_DIR / "tray.json")     # what loops prepared for him to decide on (ADR 0040)
+    local.update(tasks_mod.make_skills(tasks_mod.Tasks(MEMORY_DIR / "tasks.txt"), waiting=lambda: len(tray.items())))
     local.update(tray_mod.make_skills(tray))
-    from nova.hub import quicklog
-
     local.update(quicklog.make_skills(quicklog.QuickLog(MEMORY_DIR / "log.jsonl", money=config.hub.log_money)))
 
     def run_loop(name: str, request: str) -> str:

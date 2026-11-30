@@ -137,8 +137,23 @@ def _say_due(due: str, today: date) -> str:
             else f" ({date.fromisoformat(due).strftime('%A')})" if gap < 7 else f" (due {due})")
 
 
-def make_skills(tasks: Tasks) -> dict[str, Any]:
+def make_skills(tasks: Tasks, waiting: Any = None) -> dict[str, Any]:
+    """`waiting`: how many things are in the tray (ADR 0040), if there is one."""
     from nova.skills.registry import Reply, SkillSpec
+
+    async def what_now(ctx):
+        todo = tasks.open()
+        today = tasks._today()
+        said = "; ".join(t.text + _say_due(t.due, today) for t in todo[:8]) if todo else "nothing on the list"
+        n = 0
+        try:
+            n = int(waiting()) if waiting is not None else 0
+        except Exception:  # noqa: BLE001
+            pass
+        tray = f" {n} prepared thing{'s are' if n != 1 else ' is'} waiting for his yes or no." if n else ""
+        return Reply(text=f"Open tasks, most urgent first: {said}.{tray} Now look up what is left on his calendar "
+                          "today and what is due on Canvas in the next two days, then name ONE thing to do now "
+                          "and why, in two sentences. Don't read the lists out.")
 
     async def add_task(ctx, task: str, due: str = ""):
         try:
@@ -168,13 +183,18 @@ def make_skills(tasks: Tasks) -> dict[str, Any]:
         return Reply(text=f"Done: {hits[0].text}. {left} left." if left else f"Done: {hits[0].text}. Your list is clear.")
 
     return {
+        "what_now": SkillSpec(
+            name="what_now", tier=Tier.READ, examples=("what should I do now", "what's next", "what should I work on"),
+            description="When Manav asks what to do now or next: his open tasks and how many prepared things are "
+                        "waiting, with what else to check before answering. No parameters.",
+            trusts_input=False, handler=what_now),
         "add_task": SkillSpec(
             name="add_task", tier=Tier.ACT, examples=("add buy milk to my list", "put call the bank on my tasks for tomorrow"),
             description="Add one thing to Manav's task list. Parameters: task (str, short), due (str, optional: "
                         "today, tomorrow, a weekday name, or YYYY-MM-DD). For a timed nudge use remind_me instead.",
             trusts_input=False, handler=add_task, confirm_phrase="add {task} to your list"),
         "list_tasks": SkillSpec(
-            name="list_tasks", tier=Tier.READ, examples=("what's on my list", "what's left today", "what should I do now"),
+            name="list_tasks", tier=Tier.READ, examples=("what's on my list", "what's left today", "read me my tasks"),
             description="Manav's open tasks (soonest due first) and how many he finished today.",
             trusts_input=False, handler=list_tasks),
         "finish_task": SkillSpec(

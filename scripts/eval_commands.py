@@ -71,6 +71,8 @@ CASES = [
     ("log gym", {"log_it"}, {"log_it": ("what", "gym")}),
     ("log three glasses of water", {"log_it"}, {"log_it": ("amount", "3")}),
     ("how's my gym this week", {"show_log"}, {}),
+    ("what should I do now", {"what_now"}, {}),
+    ("turn on the evening wrap", {"add_loop"}, {"add_loop": ("name", "evening wrap")}),
     ("every weekday at 6 pm tell me what's left on my list", {"add_loop"}, {"add_loop": ("time", "6")}),
     ("check my school email for anything from my professor", {"google_search_gmail_messages"}, {}),
     ("what's on my calendar tomorrow", {"google_get_events"}, {}),
