@@ -41,14 +41,30 @@ NAME_RE = re.compile(r"[a-z][a-z0-9 ]{1,30}")
 AT_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 BRIEFING = "morning briefing"
-BRIEFING_WHAT = (
+_BRIEFING_V1 = (
     "Prepare Manav's morning briefing. Look up, with your tools: today's calendar events on both his accounts; "
     "what is due on Canvas in the next two days; unread email from the last day that looks important or is from a "
     "person (who and what about, not the body) on both accounts; today's weather in Tempe; and his open tasks. "
     "Then write what you will say to him: most urgent first, under 130 words, plain spoken sentences, no lists. "
     "If a source can't be reached, say so in a few words and carry on.")
+BRIEFING_WHAT = (
+    "Prepare Manav's morning briefing. Look up, with your tools: today's calendar events on both his accounts; "
+    "what is due on Canvas in the next two days; unread email from the last day that looks important or is from a "
+    "person (who and what about, not the body) on both accounts; today's weather in Tempe; his open tasks; and how "
+    "many things are waiting in his tray (whats_waiting; the count only). "
+    "Then write what you will say to him: most urgent first, under 130 words, plain spoken sentences, no lists. "
+    "If a source can't be reached, say so in a few words and carry on.")
+TRIAGE = "inbox triage"
+TRIAGE_WHAT = (
+    "Go through Manav's unread email from the last day on both accounts. For each message from a real person that "
+    "needs a reply from him, prepare a short, polite draft reply in his voice (make a Gmail draft on the account it "
+    "came to). For each thing he has to do by a date, add a task with its due date. At most five things in all; "
+    "skip newsletters, receipts and anything automatic. Then write two sentences on what you prepared.")
 PREFIX = ("[Background loop \"{name}\": Manav is not here right now. Use only tools that look things up; do not "
           "send, create, change or remember anything. Write what NOVA will say to him when he asks.]\n")
+PREFIX_STAGE = ("[Background loop \"{name}\": Manav is not here right now. Look things up freely. When something "
+                "needs a draft reply, a task or a reminder, call that tool: it will NOT run. It is put in his "
+                "waiting tray and nothing happens until he says so. Never try to send anything.]\n")
 
 
 def parse_days(days: str) -> set[int] | None:
@@ -107,7 +123,7 @@ class Loops:
             if (isinstance(e, dict) and NAME_RE.fullmatch(str(name)) and AT_RE.fullmatch(str(e.get("at", "")))
                     and parse_days(str(e.get("days", "daily"))) and isinstance(e.get("what"), str) and e["what"].strip()):
                 out[name] = {"at": e["at"], "days": str(e.get("days", "daily")), "what": e["what"][:1200],
-                             "on": e.get("on", True) is not False}
+                             "on": e.get("on", True) is not False, "stage": e.get("stage") is True}
         return out
 
     def _save(self, loops: dict[str, dict[str, Any]]) -> None:
@@ -127,6 +143,26 @@ class Loops:
             if BRIEFING not in loops and not self.path.exists():
                 loops[BRIEFING] = {"at": f"{max(0, min(hour, 23)):02d}:00", "days": "daily", "what": BRIEFING_WHAT, "on": True}
                 self._save(loops)
+            elif loops.get(BRIEFING, {}).get("what") == _BRIEFING_V1:      # the first wording: bring it up to date
+                loops[BRIEFING]["what"] = BRIEFING_WHAT
+                self._save(loops)
+
+    def ensure_triage(self, hour: int) -> None:
+        """Inbox triage, a quarter of an hour before the briefing, made once (ADR 0040). It prepares
+        drafts and tasks into the waiting tray. Removing it by voice keeps it removed."""
+        with self._lock:
+            results = self._results()
+            made = list((results.get("_made") or {}).get("names", [])) if isinstance(results.get("_made"), dict) else []
+            if TRIAGE in made:
+                return
+            loops = self.all()
+            if TRIAGE not in loops:
+                before = (max(0, min(hour, 23)) * 60 - 15) % (24 * 60)
+                loops[TRIAGE] = {"at": f"{before // 60:02d}:{before % 60:02d}", "days": "daily", "what": TRIAGE_WHAT,
+                                 "on": True, "stage": True}
+                self._save(loops)
+            results["_made"] = {"names": [*made, TRIAGE]}
+            self._write(self.results_path, results)
 
     def add(self, name: str, at: str, days: str, what: str) -> dict[str, Any]:
         name = " ".join((name or "").lower().split())
@@ -146,7 +182,8 @@ class Loops:
             loops = self.all()
             if name not in loops and len(loops) >= MAX_LOOPS:
                 raise ValueError("that's as many as I keep; remove one first")
-            loops[name] = {"at": when, "days": (days or "daily").strip().lower(), "what": what[:1200], "on": True}
+            loops[name] = {"at": when, "days": (days or "daily").strip().lower(), "what": what[:1200], "on": True,
+                           "stage": bool(loops.get(name, {}).get("stage"))}   # only the built-in triage prepares
             self._save(loops)
             return loops[name]
 
@@ -183,7 +220,8 @@ class Loops:
         loop = self.all().get(name)
         if loop is None:
             raise LookupError(name)
-        text = (self._run(name, PREFIX.format(name=name) + loop["what"]) or "").strip()
+        prefix = PREFIX_STAGE if loop.get("stage") else PREFIX
+        text = (self._run(name, prefix.format(name=name) + loop["what"]) or "").strip()
         if not text:
             raise RuntimeError("nothing came back")
         with self._lock:
@@ -221,7 +259,8 @@ class Loops:
                     _log.warning("Loop %s couldn't finish (%s)", name, type(exc).__name__)
                     continue
                 ran.append(name)
-                if self._notify is not None:
+                if self._notify is not None and not self.all().get(name, {}).get("stage"):
+                    # a loop that only prepares things for the tray stays quiet: the briefing counts them
                     ask = "brief me" if name == BRIEFING else f"what did {name} find"
                     self._notify(f"Your {name} is ready. Say: Nova, {ask}.")
         finally:

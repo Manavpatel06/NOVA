@@ -66,6 +66,11 @@ CASES = [
     ("what's left on my list", {"list_tasks"}, {}),
     ("I finished the report, tick it off", {"finish_task"}, {}),
     ("brief me", {"briefing"}, {}),
+    # route step 4 (ADR 0040): the waiting tray and quick logs
+    ("what's waiting for me", {"whats_waiting"}, {}),
+    ("log gym", {"log_it"}, {"log_it": ("what", "gym")}),
+    ("log three glasses of water", {"log_it"}, {"log_it": ("amount", "3")}),
+    ("how's my gym this week", {"show_log"}, {}),
     ("every weekday at 6 pm tell me what's left on my list", {"add_loop"}, {"add_loop": ("time", "6")}),
     ("check my school email for anything from my professor", {"google_search_gmail_messages"}, {}),
     ("what's on my calendar tomorrow", {"google_get_events"}, {}),

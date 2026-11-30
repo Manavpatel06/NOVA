@@ -289,6 +289,10 @@ class HubService:
             out["connectors"] = self.connectors.status() if self.connectors is not None else []
         except Exception:  # noqa: BLE001
             out["connectors"] = []
+        try:
+            out["waiting"] = len(self.talk.tray.items())     # prepared by loops, not done (ADR 0040)
+        except Exception:  # noqa: BLE001
+            out["waiting"] = 0
         out["phone"] = bool(self.phone is not None and self.phone.configured())
         if out["phone"] and self.phone.last_event():
             out["phone_last"] = self.phone.last_event()   # a word and a time, never a number

@@ -179,16 +179,30 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
 
     local.update(tasks_mod.make_skills(tasks_mod.Tasks(MEMORY_DIR / "tasks.txt")))
 
+    from nova.hub import tray as tray_mod
+
+    tray = tray_mod.Tray(DATA_DIR / "tray.json")     # what loops prepared for him to decide on (ADR 0040)
+    local.update(tray_mod.make_skills(tray))
+    from nova.hub import quicklog
+
+    local.update(quicklog.make_skills(quicklog.QuickLog(MEMORY_DIR / "log.jsonl", money=config.hub.log_money)))
+
     def run_loop(name: str, request: str) -> str:
         if "talk" not in holder:
             raise RuntimeError("NOVA isn't ready yet")
-        turn = holder["a"].turn(request, loops_mod.LoopChannel(name))
-        return asyncio.run_coroutine_threadsafe(turn, holder["talk"]._loop).result(240)
+        channel = loops_mod.LoopChannel(name)
+        text = asyncio.run_coroutine_threadsafe(holder["a"].turn(request, channel), holder["talk"]._loop).result(240)
+        if holder["loops"].all().get(name, {}).get("stage"):
+            tray.stage(name, channel.dry_run)        # what it tried to do is kept for him, not done
+        return text
 
     loops = loops_mod.Loops(DATA_DIR / "loops.json", DATA_DIR / "loop_results.json", run=run_loop,
                             notify=notify)
+    holder["loops"] = loops
     if config.hub.heads_up_hour >= 0:
         loops.ensure_briefing(config.hub.heads_up_hour)
+        if connectors is not None and any(s.get("name") == "google" and s.get("state") != "off" for s in connectors.status()):
+            loops.ensure_triage(config.hub.heads_up_hour)     # needs his mail: made the first start after Google is connected
     local.update(loops_mod.make_skills(loops))
     assistant = HubAssistant(config, audit=audit, egress=egress, devices=devices, connectors=connectors,
                              local_skills=local)
@@ -201,6 +215,7 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
     talk = Talk(assistant, voice, face, judge)
     holder["talk"] = talk
     talk.loops = loops
+    talk.tray = tray
     talk.warm_up()
     return talk
 

@@ -378,6 +378,11 @@ cmd_doctor() {
   else
     note "$(jq -r '.memory.facts // 0' <<<"$h") things remembered; found by words only (the memory model isn't installed: nova-hub update)"
   fi
+  local waiting; waiting=$(jq -r '.waiting // 0' <<<"$h")
+  if [[ "$waiting" != "0" ]]; then
+    say "Waiting for you"
+    note "$waiting prepared, none of it done: say \"Nova, what's waiting?\""
+  fi
   say "Connected apps"
   local apps; apps=$(jq -r '(.connectors // [])[] | "\(.name) \(.state)"' <<<"$h")
   if [[ -z "$apps" ]]; then

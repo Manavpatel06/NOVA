@@ -570,6 +570,7 @@ class HubConfig:
     #: is for NOVA -- no "Nova" needed, nothing judged. Names joined with "+": "right ctrl",
     #: "ctrl+alt+space", "f9"... "" = off.
     talk_key: str = "right ctrl"
+    log_money: bool = False      # "Nova, log ..." refuses money unless Manav turns this on (ADR 0040)
 
 
 @dataclass(frozen=True)
