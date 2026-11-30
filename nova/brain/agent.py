@@ -296,6 +296,13 @@ class Agent:
                         pass
                 elif d.get("type") == "input_json_delta":
                     partial.setdefault(i, []).append(str(d.get("partial_json", "")))
+                # a thinking block has to go back to Claude exactly as it came (its text and its
+                # signature), or the next request of a tool-using turn is refused: "each thinking
+                # block must contain thinking" (seen on the hub, 2026-11-30)
+                elif d.get("type") == "thinking_delta":
+                    b["thinking"] = b.get("thinking", "") + str(d.get("thinking", ""))
+                elif d.get("type") == "signature_delta":
+                    b["signature"] = b.get("signature", "") + str(d.get("signature", ""))
             elif kind == "content_block_stop":
                 i = int(ev.get("index", 0))
                 if i in partial and i in blocks:

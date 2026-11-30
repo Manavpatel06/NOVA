@@ -201,3 +201,32 @@ def test_hearing_goes_before_voicing_the_rest_of_an_earlier_reply(monkeypatch):
     rest.join()
     assert heard_in < 0.35                             # not stuck behind p1's half second
     assert order == ["p1", "hear", "p2"]               # and p2 waited for the hearing
+
+
+def test_a_thinking_block_goes_back_to_claude_whole():
+    """2026-11-30 on the hub: "messages.1.content.0.thinking: each thinking block must contain thinking". The
+    streamed thinking text and signature were dropped, so the second request of a tool-using turn was refused."""
+    from tests.test_brain_agent import make_agent, recorder
+
+    def first():
+        yield {"type": "message_start", "message": {"usage": {"input_tokens": 5}}}
+        yield {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}
+        yield {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "He wants "}}
+        yield {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "the app open."}}
+        yield {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "SIG123"}}
+        yield {"type": "content_block_stop", "index": 0}
+        yield {"type": "content_block_start", "index": 1,
+               "content_block": {"type": "tool_use", "id": "t1", "name": "open_app", "input": {}}}
+        yield {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '{"app": "x"}'}}
+        yield {"type": "content_block_stop", "index": 1}
+        yield {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 9}}
+
+    agent, _, _ = make_agent([])
+    eg = _StreamEgress([first(), _events(["Done."])])
+    agent._egress = eg
+    invoke, calls = recorder()
+    out = asyncio.run(agent.respond("open x", invoke, on_text=lambda t: None))
+    assert out.text == "Done." and calls[0][:2] == ("open_app", {"app": "x"})
+    sent_back = [b for m in eg.bodies[1]["messages"] if m["role"] == "assistant" and isinstance(m["content"], list)
+                 for b in m["content"] if b.get("type") == "thinking"]
+    assert sent_back == [{"type": "thinking", "thinking": "He wants the app open.", "signature": "SIG123"}]
