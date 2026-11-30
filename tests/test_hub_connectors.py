@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -428,3 +429,33 @@ def test_accounts_can_be_typed_with_or_without_labels():
         {"personal": "a@gmail.com", "personal2": "b@gmail.com", "hydrawav3": "c@hydrawav3.com"}
     assert parse_accounts("not an email, =x@y.z9") == {}
     assert parse_accounts("") == {}
+
+
+def test_a_stopped_connector_says_how_it_ended(tmp_path, monkeypatch, caplog):
+    """2026-11-30: the Google connector kept stopping and the only clue kept was the last line it
+    wrote (a start-up line). Now: its exit code or the signal, and the last line that looks like an error."""
+    import logging
+
+    from nova.hub.mcp_client import McpClient
+
+    code = ("import sys; sys.stderr.write('Starting on stdio\\nRuntimeError: token refresh failed\\nbye\\n'); "
+            "sys.stderr.flush(); sys.exit(3)")
+    client = McpClient([sys.executable, "-c", code], name="mail")
+    with pytest.raises(McpError):
+        client.start(timeout=10)
+    for _ in range(100):
+        if not client.alive() and "bye" in client.last_errors():
+            break
+        time.sleep(0.05)
+    assert client.ended() == "exit code 3; RuntimeError: token refresh failed"
+
+    monkeypatch.setattr(conn, "RESTART_GAP_S", 0.0)
+    c = _connected(tmp_path)
+    try:
+        with pytest.raises(McpError):
+            c.call("mail", "die", {})
+        with caplog.at_level(logging.WARNING):
+            c.call("mail", "search_mail", {"query": "again"})
+        assert any("Connector mail stopped (exit code" in r.getMessage() for r in caplog.records)
+    finally:
+        c.close()

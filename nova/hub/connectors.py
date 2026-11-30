@@ -416,7 +416,7 @@ class Connectors:
             return client
         why = ""
         try:
-            why = (client.last_errors().splitlines() or [""])[-1][:160] if client is not None else ""
+            why = client.ended() if client is not None else ""
         except Exception:  # noqa: BLE001
             pass
         wait = RESTART_GAP_S - (time.monotonic() - self._last_start.get(name, 0.0))

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import subprocess
 import threading
 from collections import deque
@@ -86,6 +87,22 @@ class McpClient:
 
     def last_errors(self) -> str:
         return "\n".join(self._stderr)
+
+    def ended(self) -> str:
+        """How a connector that stopped by itself ended, in a few words: its exit code or the
+        signal that killed it, then the last thing it wrote that looks like an error."""
+        proc = self._proc
+        how = ""
+        if proc is not None:
+            try:
+                code = proc.wait(timeout=1.0)   # its output closed a moment before it exits
+                how = f"killed by signal {-code}" if code < 0 else f"exit code {code}"
+            except Exception:  # noqa: BLE001 -- still running with its output closed
+                how = "closed its output but kept running"
+        lines = [ln for ln in self._stderr if ln.strip()]
+        said = next((ln for ln in reversed(lines) if re.search(r"(?i)error|exception|traceback|killed|fatal", ln)),
+                    lines[-1] if lines else "")
+        return "; ".join(x for x in (how, said.strip()[:120]) if x)
 
     # --- calls -------------------------------------------------------------------
 
