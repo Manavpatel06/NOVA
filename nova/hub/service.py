@@ -64,6 +64,7 @@ class HubService:
         "/v1/build/list": "build_list",
         "/v1/connectors": "connectors_status",
         "/v1/heard": "heard_log",
+        "/v1/memory/card": "put_card",
     }
 
     def __init__(
@@ -311,6 +312,9 @@ class HubService:
 
             store = default_store()
             out["memory"] = {"facts": len(store.facts()), "by_meaning": store._index() is not None}
+            card = store.card_path
+            out["memory"]["card_at"] = (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(card.stat().st_mtime))
+                                        if card.is_file() else "")      # the note about his Claude work (ADR 0044)
         except Exception:  # noqa: BLE001
             out["memory"] = {"facts": 0, "by_meaning": False}
         out["memory_synced_at"] = state.get("memory_synced_at", "")
@@ -462,6 +466,36 @@ class HubService:
 
     def mirror_dir(self) -> Path:
         return self._data_dir / "memory-mirror"
+
+    def put_card(self, body: Any) -> dict[str, Any]:
+        """The one note NOVA reads about Manav's work in Claude (ADR 0018, 0044): the laptop helper
+        sends it whenever Claude rewrites it there. Plain text, at most the store's card size,
+        written straight into NOVA's live memory (it is Claude's file; NOVA never writes it).
+        Empty text removes it."""
+        from nova.memory.store import MAX_CARD_CHARS, default_store
+
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            raise HubError('body must be {"text": "..."}')
+        text = "".join(ch for ch in body["text"] if ch in "\n\t" or ch >= " ").strip()
+        if len(text) > MAX_CARD_CHARS:
+            raise HubError(f"the note is at most {MAX_CARD_CHARS} characters")
+        target = default_store().card_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        real_parent = os.path.realpath(target.parent)
+        if target.is_symlink() or (target.exists() and os.path.realpath(target) != os.path.join(real_parent, target.name)):
+            raise HubError("refused: the note's place in memory is not a plain file")
+        if not text:
+            target.unlink(missing_ok=True)
+            _log.info("the note about his Claude work was removed")
+            return {"ok": True, "chars": 0}
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.unlink(missing_ok=True)      # never write through a planted link
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+        os.replace(tmp, target)
+        _log.info("the note about his Claude work was updated (%d characters)", len(text))
+        return {"ok": True, "chars": len(text)}
 
     def put_memory(self, body: Any) -> dict[str, Any]:
         """Mirror the laptop's memory folder here (additive: files the laptop

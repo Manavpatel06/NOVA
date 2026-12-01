@@ -256,6 +256,11 @@ def main(argv: list[str] | None = None) -> int:
     from nova.focus_watch import FocusWatch
 
     link.watch = FocusWatch()
+    from nova import MEMORY_DIR
+    from nova.card_sync import CardSync
+
+    card = CardSync(MEMORY_DIR / "from_chat.md", link._post, connected=lambda: link.connected)
+    threading.Thread(target=card.run, args=(stop_thread,), name="card", daemon=True).start()
     stop = asyncio.Event()
     try:
         asyncio.run(link.serve(stop))
