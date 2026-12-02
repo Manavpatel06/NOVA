@@ -1,8 +1,8 @@
 """The laptop's side of focus mode (ADR 0043): is the window in front work or a distraction?
 
 Runs inside NOVA Link, and only while the hub says a focus session is on. Every few
-seconds it looks at the foreground window, decides here "work", "off" or "away", and adds
-those seconds to three counters. Each check-in with the hub hands over the three numbers
+seconds it looks at the foreground window, decides here "work", "off", "video" or "away", and adds
+those seconds to four counters. Each check-in with the hub hands over the four numbers
 and nothing else: no window title, site or app name ever leaves this machine.
 """
 from __future__ import annotations
@@ -24,19 +24,27 @@ OFF_APPS = frozenset({"discord.exe", "whatsapp.exe", "whatsapp.root.exe", "teleg
 #: in a browser tab's title (browsers put the page title in the window title)
 OFF_SITES = re.compile(r"(?i)\b(instagram|reddit|twitter|tiktok|netflix|prime video|twitch|facebook|hotstar|"
                        r"9gag|pinterest|snapchat|whatsapp|discord|hulu|disney\+|crunchyroll)\b|/ X(?: |$)")
-#: YouTube is a distraction unless the video is plainly study (a lecture there is work)
-VIDEO = re.compile(r"(?i)\byoutube\b")
-STUDY = re.compile(r"(?i)\b(lecture|tutorial|course|lesson|explained|how to|documentation|walkthrough|crash course|"
-                   r"cse|leetcode|khan academy|opencourseware|nptel)\b")
+#: A YouTube video can be study or not, and the title often can't tell (2026-12-02: an education
+#: video counted as drifting). It is its own kind, "video", and NOVA asks him once (ADR 0043).
+VIDEO = re.compile(r"(?i)\b(youtube|vimeo)\b")
+#: ... but plainly study is work straight away
+STUDY = re.compile(r"(?i)\b(lecture|lectures|tutorial|course|lesson|explained|explanation|how to|documentation|"
+                   r"walkthrough|crash course|cse|leetcode|khan academy|opencourseware|nptel|3blue1brown|statquest|"
+                   r"machine learning|deep learning|neural network|algorithm|algorithms|calculus|linear algebra|"
+                   r"statistics|probability|physics|chemistry|python|java|javascript|programming|interview prep|"
+                   r"system design|exam|revision|study with me|full course|for beginners)\b")
 
 
 def classify(exe: str, title: str) -> str:
-    """"work" or "off" for the window in front."""
+    """"work", "off" or "video" (a video that may or may not be study) for the window in front."""
     exe, title = (exe or "").lower(), title or ""
     if exe in OFF_APPS:
         return "off"
-    if exe in BROWSERS and (OFF_SITES.search(title) or (VIDEO.search(title) and not STUDY.search(title))):
-        return "off"
+    if exe in BROWSERS:
+        if OFF_SITES.search(title):
+            return "off"
+        if VIDEO.search(title):
+            return "work" if STUDY.search(title) else "video"
     return "work"
 
 
@@ -67,7 +75,7 @@ class FocusWatch:
         self._idle_s = idle_s
         self._period = period_s
         self._lock = threading.Lock()
-        self._seconds = {"work": 0.0, "off": 0.0, "away": 0.0}
+        self._seconds = {"work": 0.0, "off": 0.0, "away": 0.0, "video": 0.0}
         self._on = False
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -80,7 +88,7 @@ class FocusWatch:
                 return
             self._on = on
             if on:
-                self._seconds = {"work": 0.0, "off": 0.0, "away": 0.0}
+                self._seconds = {"work": 0.0, "off": 0.0, "away": 0.0, "video": 0.0}
                 self._stop = threading.Event()
                 self._thread = threading.Thread(target=self._run, args=(self._stop,), name="focus-watch", daemon=True)
                 self._thread.start()
@@ -90,11 +98,12 @@ class FocusWatch:
     def look(self) -> None:
         """One look at the screen: PERIOD_S more of whatever is in front."""
         try:
-            if self._idle_s() >= AWAY_AFTER_S:
+            front = self._front()
+            kind = classify(*front) if front else "away"
+            # no key or mouse for two minutes is someone gone -- unless he is watching or reading in a
+            # browser, which needs neither (2026-12-02: a video he was watching counted as "away")
+            if kind == "work" and front and front[0].lower() not in BROWSERS and self._idle_s() >= AWAY_AFTER_S:
                 kind = "away"
-            else:
-                front = self._front()
-                kind = classify(*front) if front else "away"
         except Exception as exc:  # noqa: BLE001 -- not Windows, or a window closing mid-look
             if not self._broken:
                 self._broken = True
@@ -108,7 +117,7 @@ class FocusWatch:
             self.look()
 
     def take(self) -> dict[str, int]:
-        """Seconds of work / off / away since the last check-in ({} when there is nothing to say)."""
+        """Seconds of work / off / away / video since the last check-in ({} when there is nothing to say)."""
         with self._lock:
-            got, self._seconds = self._seconds, {"work": 0.0, "off": 0.0, "away": 0.0}
+            got, self._seconds = self._seconds, {"work": 0.0, "off": 0.0, "away": 0.0, "video": 0.0}
         return {k: int(v) for k, v in got.items() if v >= 1} if self._on or any(got.values()) else {}

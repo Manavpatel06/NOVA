@@ -24,7 +24,9 @@ from nova.security.tiers import Tier
 @pytest.mark.parametrize("exe,title,kind", [
     ("code.exe", "focus.py - NOVA - Visual Studio Code", "work"),
     ("brave.exe", "CSE 575 HW03 - Canvas - Brave", "work"),
-    ("brave.exe", "(3) Funny cat fails - YouTube - Brave", "off"),
+    ("brave.exe", "(3) Funny cat fails - YouTube - Brave", "video"),            # a video: NOVA asks him (ADR 0043)
+    ("brave.exe", "But what is a neural network? | 3Blue1Brown - YouTube - Brave", "work"),
+    ("brave.exe", "Bayes theorem, the geometry of changing beliefs - YouTube - Brave", "video"),
     ("brave.exe", "Gradient descent explained - YouTube - Brave", "work"),          # a lecture is work
     ("brave.exe", "CSE 575 Lecture 12 - YouTube - Brave", "work"),
     ("chrome.exe", "Instagram - Google Chrome", "off"),
@@ -39,7 +41,7 @@ def test_what_counts_as_drifting(exe, title, kind):
     assert W.classify(exe, title) == kind
 
 
-def test_the_watcher_hands_over_three_numbers_and_nothing_else():
+def test_the_watcher_hands_over_numbers_and_nothing_else():
     front = {"w": ("brave.exe", "Secret project plan - Brave"), "idle": 0.0}
     watch = W.FocusWatch(front=lambda: front["w"], idle_s=lambda: front["idle"], period_s=5.0)
     assert watch.take() == {}                           # not watching: nothing to say
@@ -49,10 +51,13 @@ def test_the_watcher_hands_over_three_numbers_and_nothing_else():
     front["w"] = ("brave.exe", "Reels - Instagram - Brave")
     for _ in range(3):
         watch.look()
-    front["idle"] = 500.0                               # he walked away
+    front["w"] = ("brave.exe", "Something long - YouTube - Brave")
+    front["idle"] = 500.0                               # watching a video: no keys or mouse, but he is there
     watch.look()
+    front["w"] = ("code.exe", "focus.py - Visual Studio Code")
+    watch.look()                                        # an editor nobody has touched for minutes: he walked away
     got = watch.take()
-    assert got == {"work": 30, "off": 15, "away": 5}
+    assert got == {"work": 30, "off": 15, "video": 5, "away": 5}
     assert "Secret" not in json.dumps(got) and "Instagram" not in json.dumps(got)
     assert watch.take() == {}                           # counted once
 
@@ -120,7 +125,7 @@ def test_three_minutes_of_drifting_gets_one_nudge_and_not_another_for_five(tmp_p
     assert said == [] and f.state()["off"] is True      # but the face already shows it
     now["t"] += 30
     f.report({"off": 30})
-    assert said == ["Hey. That's 3 minutes away from the lab report."]
+    assert said == ["Hey, that's 3 minutes off the lab report."]
     for _ in range(8):                                  # four more minutes off: quiet (said less than five minutes ago)
         now["t"] += 30
         f.report({"off": 30})
@@ -306,9 +311,9 @@ def test_nova_says_a_line_first_on_the_laptop_and_he_can_answer_without_its_name
     stop, _ = _laptop(devices, talk, played)
     try:
         assert _wait(lambda: devices.online("laptop"))
-        line = "Hey. That's 3 minutes away from the lab report."
+        line = "Hey, that's 3 minutes off the lab report."
         assert talk.announce("laptop", line) is True
-        assert _wait(lambda: b"".join(played) == b"RIFFHey.RIFFThat's 3 minutes away from the lab report." or len(played) >= 1)
+        assert _wait(lambda: b"".join(played) == b"RIFFHey, that's 3 minutes off the lab report." or len(played) >= 1)
         assert _wait(lambda: b"".join(p[4:] + b" " for p in played).decode().strip() == line)   # every piece, in order
         assert face.state()["said"] == line
         session = talk._session("device-laptop")
@@ -453,3 +458,81 @@ def test_the_face_pages_script_parses(tmp_path):
         f.write_text(code, encoding="utf-8")
         out = subprocess.run([node, "--check", str(f)], capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, out.stderr
+
+
+# --- videos: NOVA asks instead of guessing (2026-12-02) ---------------------------------------
+
+def test_a_video_it_cannot_place_gets_a_question_not_a_nudge(tmp_path):
+    now, said = {"t": 0.0}, []
+    f = _focus(tmp_path, now, said)
+    f.start(60, "the lab report")
+    for _ in range(12):                                 # six minutes of a video
+        now["t"] += 30
+        f.report({"video": 30})
+    assert said == ["Quick one: is the video you're watching for the lab report? If it is, I'll leave videos alone for this session."]
+    assert f.state()["off"] is False and f._s["off"] == 0.0 and f._s["work"] == 0.0     # neither, until he says
+    for _ in range(20):                                 # unanswered: asked once more after ten minutes, then left alone
+        now["t"] += 30
+        f.report({"video": 30})
+    for _ in range(60):
+        now["t"] += 30
+        f.report({"video": 30})
+    assert len(said) == 2
+
+
+def test_his_answer_decides_how_videos_count(tmp_path):
+    now, said = {"t": 0.0}, []
+    f = _focus(tmp_path, now, said)
+    f.start(60, "the lab report")
+    assert f.set_videos(True)
+    for _ in range(20):
+        now["t"] += 30
+        f.report({"video": 30})
+    assert said == [] and f._s["work"] == 600.0 and f.state()["off"] is False
+    assert f.set_videos(False)
+    for _ in range(6):
+        now["t"] += 30
+        f.report({"video": 30})
+    assert said == ["Hey, that's 3 minutes off the lab report."]
+    again = _focus(tmp_path, now)
+    assert again._s["videos"] == "off"                 # kept across a restart
+    f.stop()
+    assert not f.set_videos(True)
+
+
+async def test_he_can_say_so_up_front_or_answer_by_voice(tmp_path):
+    from nova.security.ownwords import his_own
+
+    now = {"t": 0.0}
+    f = _focus(tmp_path, now)
+    skills = F.make_skills(f)
+    await skills["start_focus"].handler(None, minutes="an hour", on="statistics", videos="yes")
+    assert f._s["videos"] == "ok"
+    await skills["start_focus"].handler(None, minutes="an hour", on="statistics")
+    assert f._s["videos"] is None
+    out = await skills["focus_videos"].handler(None, ok="yes")
+    assert out.text == "Got it, videos count as work this session." and f._s["videos"] == "ok"
+    assert (await skills["focus_videos"].handler(None, ok="no")).text == "Okay, videos count as drifting this session."
+    assert skills["focus_videos"].tier is Tier.ACT
+    assert his_own(skills["focus_videos"], {"ok": "yes"}, "yes it's for my class")          # no "Nova, confirm"
+
+
+def test_novas_question_is_in_the_brains_history_so_a_plain_yes_has_context():
+    noted = []
+
+    class _Brain:
+        def note(self, said, reply):
+            noted.append((said, reply))
+
+    devices, played = Devices(), []
+    assistant = _Assistant()
+    assistant.brain = _Brain()
+    talk = T.Talk(assistant, _Voice(), Face(), None)
+    talk.devices = devices
+    stop, _ = _laptop(devices, talk, played)
+    try:
+        assert _wait(lambda: devices.online("laptop"))
+        assert talk.announce("laptop", "Quick one: is the video you're watching for statistics?")
+        assert noted == [("(NOVA said this to Manav by itself)", "Quick one: is the video you're watching for statistics?")]
+    finally:
+        stop.set()

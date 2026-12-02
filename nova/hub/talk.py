@@ -701,6 +701,12 @@ class Talk:
         self._said.append((time.monotonic(), text))
         self._face("speaking", text)
         session.speech = jid
+        note = getattr(getattr(self.assistant, "brain", None), "note", None)
+        if note is not None:          # so "yes, it's for class" has NOVA's question to answer
+            try:
+                note("(NOVA said this to Manav by itself)", text)
+            except Exception:  # noqa: BLE001
+                pass
         open_s = self._open_s()
         if open_s > 0:
             from nova.hub.conversation import RECENT

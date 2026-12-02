@@ -28,6 +28,20 @@ minutes left on the lab report. End it now?" and only ends the session when call
 from him (within 90 seconds). NOVA's brain calling it twice in one turn does not end the session. A plain "yes"
 is enough; time running out needs no question.
 
+**Videos (Manav, 2 Dec: "even if I am watching useful education videos on YouTube, NOVA tells me I am away"):**
+two faults. Watching needs no keys or mouse, so after two minutes the laptop counted him as away; and a YouTube
+title without a study word counted as drifting, and the nudge said "away from". Now:
+- idle only means away when the window in front is not a browser (watching or reading needs no input);
+- a YouTube or Vimeo video is its own kind, `video` (plainly study titles are work straight away: lecture, tutorial,
+  course, 3Blue1Brown, machine learning...). It counts as neither work nor drifting until he says: after three
+  minutes on one NOVA asks out loud, "is the video you're watching for <what>? If it is, I'll leave videos alone for
+  this session" (asked at most twice, ten minutes apart). His answer (`focus_videos`, own words, no "Nova, confirm")
+  makes videos work or drifting for the rest of the session. He can also say it up front ("focus for an hour on
+  statistics, I'll be watching lectures": `start_focus(videos="yes")`).
+- the line NOVA says first goes into the brain's history, so a plain "yes" has its question;
+- nudges say "off", never "away".
+The laptop still hands over numbers only (now four: work, off, video, away).
+
 **The face after an update (2 Dec):** the ring never showed on the hub's screen because the face app had kept
 the page from before the update (it only reloads when a load fails). The face state now carries a `build` that
 is new each time the hub starts, and the page reloads itself when it changes. A screen still showing a page

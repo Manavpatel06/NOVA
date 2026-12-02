@@ -31,7 +31,10 @@ ASK_BELOW_S = 60.0         # ending with more than this left: NOVA asks first (M
 ASK_KEPT_S = 90.0          # how long its "end it now?" waits for his yes
 ASK_SAME_S = 8.0           # the same words again this much later count as a yes too
 MAX_REPORT_S = 120.0       # one check-in never counts for more than this
-KINDS = ("work", "off", "away")
+KINDS = ("work", "off", "away", "video")
+ASK_VIDEO_AFTER_S = 180.0  # this long watching a video NOVA can't place before it asks whether it's for the work
+ASK_VIDEO_AGAIN_S = 600.0  # unanswered: asked once more after this long, then left alone
+MAX_VIDEO_ASKS = 2
 NEVER = -1e12              # "no nudge yet", as a time
 
 
@@ -84,7 +87,9 @@ class Focus:
         return {"started": float(d["started"]), "until": float(d["until"]), "what": str(d.get("what", ""))[:80],
                 "work": float(d.get("work", 0) or 0), "off": float(d.get("off", 0) or 0),
                 "away": float(d.get("away", 0) or 0), "streak": 0.0, "nudges": int(d.get("nudges", 0) or 0),
-                "nudged_at": NEVER, "seen": False}
+                "nudged_at": NEVER, "seen": False,
+                "videos": d.get("videos") if d.get("videos") in ("ok", "off") else None,
+                "vstreak": 0.0, "asked": int(d.get("asked", 0) or 0), "asked_at": NEVER}
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,17 +101,20 @@ class Focus:
             return
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({k: self._s[k] for k in ("started", "until", "what", "work", "off", "away", "nudges")}, f)
+            json.dump({k: self._s[k] for k in ("started", "until", "what", "work", "off", "away", "nudges", "videos", "asked")}, f)
 
     def active(self) -> bool:
         with self._lock:
             return self._s is not None and self._now() < self._s["until"]
 
-    def start(self, minutes: int, what: str = "") -> dict[str, Any]:
+    def start(self, minutes: int, what: str = "", videos: str | None = None) -> dict[str, Any]:
+        """videos: "ok" when he says up front he'll be watching videos for it, else NOVA asks."""
         now = self._now()
         with self._lock:
             self._s = {"started": now, "until": now + minutes * 60, "what": " ".join((what or "").split())[:80],
-                       "work": 0.0, "off": 0.0, "away": 0.0, "streak": 0.0, "nudges": 0, "nudged_at": NEVER, "seen": False}
+                       "work": 0.0, "off": 0.0, "away": 0.0, "streak": 0.0, "nudges": 0, "nudged_at": NEVER, "seen": False,
+                       "videos": videos if videos in ("ok", "off") else None, "vstreak": 0.0, "asked": 0,
+                       "asked_at": NEVER}
             self._save()
             return dict(self._s)
 
@@ -124,6 +132,16 @@ class Focus:
             if s is None or self._now() >= s["until"]:
                 return None
             return {"left": int(s["until"] - self._now()), "what": s["what"], "off": s["streak"] >= OFF_SHOWN_S}
+
+    def set_videos(self, ok: bool) -> bool:
+        """His answer to "is this video for your work?": videos count as work (ok) or as drifting."""
+        with self._lock:
+            if self._s is None or self._now() >= self._s["until"]:
+                return False
+            self._s["videos"] = "ok" if ok else "off"
+            self._s["vstreak"] = 0.0
+            self._save()
+            return True
 
     def status(self) -> str:
         with self._lock:
@@ -143,7 +161,7 @@ class Focus:
         """{"work": s, "off": s, "away": s} since the laptop's last check-in."""
         if not isinstance(seconds, dict):
             return
-        got = {}
+        got: dict[str, float] = {}
         for k in KINDS:
             v = seconds.get(k, 0)
             got[k] = min(max(float(v), 0.0), MAX_REPORT_S) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
@@ -156,13 +174,30 @@ class Focus:
             if s is None or now >= s["until"]:
                 return
             s["seen"] = True
-            for k in KINDS:
+            # a video counts as he said it does; until he says, it is neither work nor drifting
+            if s["videos"] == "ok":
+                got["work"] += got["video"]
+            elif s["videos"] == "off":
+                got["off"] += got["video"]
+            else:
+                if got["video"] > max(got["work"], got["off"]):
+                    s["vstreak"] += got["video"]
+                elif got["work"] > 0 or got["off"] > 0:
+                    s["vstreak"] = 0.0
+                if (s["vstreak"] >= ASK_VIDEO_AFTER_S and s["asked"] < MAX_VIDEO_ASKS
+                        and now - s["asked_at"] >= ASK_VIDEO_AGAIN_S):
+                    s["asked"] += 1
+                    s["asked_at"] = now
+                    nudge = (f"Quick one: is the video you're watching for {s['what'] or 'what you are working on'}? "
+                             "If it is, I'll leave videos alone for this session.")
+            got["video"] = 0.0
+            for k in ("work", "off", "away"):
                 s[k] += got[k]
             if got["off"] > got["work"]:
                 s["streak"] += got["off"]
             elif got["work"] > 0:
                 s["streak"] = 0.0                      # back on it (being away neither helps nor hurts)
-            if (s["streak"] >= NUDGE_AFTER_S and s["nudges"] < MAX_NUDGES
+            if (nudge is None and s["streak"] >= NUDGE_AFTER_S and s["nudges"] < MAX_NUDGES
                     and now - s["nudged_at"] >= NUDGE_GAP_S):
                 s["nudges"] += 1
                 s["nudged_at"] = now
@@ -178,9 +213,9 @@ class Focus:
     def _nudge(s: dict[str, Any], now: float) -> str:
         what = s["what"] or "what you were doing"
         left = _minutes(s["until"] - now)
-        return [f"Hey. That's {_minutes(s['streak'])} away from {what}.",
+        return [f"Hey, that's {_minutes(s['streak'])} off {what}.",
                 f"Still drifting. {left.capitalize()} left on {what}.",
-                f"You've wandered off again. Back to {what}?",
+                f"Drifting again. Back to {what}?",
                 f"Last one from me: {left} left. Stop the session, or get back to {what}?"][min(s["nudges"], MAX_NUDGES) - 1]
 
     # --- time's up ----------------------------------------------------------------------
@@ -233,11 +268,11 @@ def make_skills(focus: Focus, *, watching: Callable[[], bool] = lambda: False,
             except Exception:  # noqa: BLE001
                 pass
 
-    async def start_focus(ctx, minutes: str = "", on: str = ""):
+    async def start_focus(ctx, minutes: str = "", on: str = "", videos: str = ""):
         n = parse_minutes(minutes)
         if n is None:
             return Reply(text=f"How long? Anything from {MIN_MINUTES} minutes to four hours.", success=False)
-        s = focus.start(n, on)
+        s = focus.start(n, on, "ok" if str(videos).strip().lower() in ("yes", "true", "ok") else None)
         changed()
         what = f" on {s['what']}" if s["what"] else ""
         tail = " I'll say something if you drift." if watching() else " I can't see the laptop right now, so I'll just keep time."
@@ -268,6 +303,14 @@ def make_skills(focus: Focus, *, watching: Callable[[], bool] = lambda: False,
     async def focus_status(ctx):
         return Reply(text=focus.status())
 
+    async def focus_videos(ctx, ok: str = "yes"):
+        yes = str(ok).strip().lower() not in ("no", "false", "nope", "0")
+        if not focus.set_videos(yes):
+            return Reply(text="No focus session is on.", success=False)
+        changed()
+        return Reply(text="Got it, videos count as work this session." if yes
+                     else "Okay, videos count as drifting this session.")
+
     return {
         "start_focus": SkillSpec(
             name="start_focus", tier=Tier.ACT,
@@ -275,7 +318,8 @@ def make_skills(focus: Focus, *, watching: Callable[[], bool] = lambda: False,
             description="Start a focus session: NOVA keeps time, notices when he drifts to distractions on the laptop "
                         "and says so, and tells him how it went at the end. Parameters: minutes (str, as he said it: "
                         "'45', 'an hour', 'an hour and a half'; default 25), on (str, optional: what he's working on, "
-                        "in his words).",
+                        "in his words), videos (str, optional: 'yes' if he says he'll be watching videos or lectures "
+                        "for it).",
             trusts_input=False, handler=start_focus, confirm_phrase="start a focus session ({minutes})",
             own_words=OwnWords(cues=frozenset({"focus", "focused", "focusing", "pomodoro", "concentrate"}))),
         "stop_focus": SkillSpec(
@@ -285,6 +329,14 @@ def make_skills(focus: Focus, *, watching: Callable[[], bool] = lambda: False,
                         "and not at all if he says no. No parameters.",
             trusts_input=False, handler=stop_focus, confirm_phrase="stop the focus session",
             own_words=OwnWords()),      # it asks him itself, in plain words; no "Nova, confirm" on top
+        "focus_videos": SkillSpec(
+            name="focus_videos", tier=Tier.ACT,
+            examples=("yes it's for my class", "this video is for study", "no, it's just for fun", "youtube is fine"),
+            description="During a focus session, whether the videos he watches are part of the work. Use when he "
+                        "answers NOVA's question about the video he's watching, or says videos are or aren't for "
+                        "study. Parameter: ok (str: 'yes' or 'no').",
+            trusts_input=False, handler=focus_videos, confirm_phrase="count videos as {ok}",
+            own_words=OwnWords(cues=frozenset({"video", "videos", "youtube", "lecture", "study", "class", "yes", "no"}))),
         "focus_status": SkillSpec(
             name="focus_status", tier=Tier.READ, examples=("how's my focus going", "how long is left", "am I on task"),
             description="How the current focus session is going: time left and time off task. No parameters.",
