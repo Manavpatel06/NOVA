@@ -159,3 +159,62 @@ async def test_his_own_task_runs_and_forgetting_still_asks(tmp_path):
     await a.turn("add milk to my list and forget what I said about milk", channel)
     assert done == [("add_task", "Buy milk")]                       # the task: no question
     assert len(channel.asked) == 1 and "forget" in channel.asked[0]  # forgetting: asked, and not done unanswered
+
+
+# --- his last few sentences count, not only the last one (2026-12-02) -------------------------
+
+class _ListBrain:
+    """Calls one tool, as a brain would after reading outside text (tainted), only on the given turn."""
+
+    def __init__(self, calls_by_turn):
+        self.calls_by_turn, self.turn_no = calls_by_turn, 0
+
+    def available(self):
+        return True
+
+    async def respond(self, text, invoke_tool):
+        self.turn_no += 1
+        for name, params in self.calls_by_turn.get(self.turn_no, []):
+            await invoke_tool(name, params, True)
+        return _Result("ok")
+
+
+def _assistant_with(tmp_path, brain, done):
+    async def remind(ctx, text: str, when: str = ""):
+        done.append(("remind_me", text))
+        return Reply(text="set")
+
+    local = {"remind_me": SkillSpec(name="remind_me", tier=Tier.ACT, examples=("x",), description="remind", trusts_input=False,
+                                    handler=remind, confirm_phrase="remind you to {text}",
+                                    own_words=OwnWords(cues=frozenset({"remind"})))}
+    return HubAssistant(Config(), audit=AuditLog(tmp_path / "audit.log"), egress=None, brain=brain,
+                        journal=False, local_skills=local)
+
+
+async def test_what_he_described_a_sentence_earlier_is_still_his_own_words(tmp_path):
+    done, channel = [], _Channel()
+    brain = _ListBrain({3: [("remind_me", {"text": "Coffee with Dana at Cartel", "when": "Saturday 12:30 pm"})]})
+    a = _assistant_with(tmp_path, brain, done)
+    await a.turn("did you see the invite I just accepted in my mail", channel)
+    await a.turn("it's coffee with Dana at Cartel on Saturday", channel)
+    await a.turn("put it on my calendar and remind me half an hour before", channel)
+    assert done == [("remind_me", "Coffee with Dana at Cartel")] and channel.asked == []
+
+
+async def test_only_his_recent_sentences_on_that_device_count(tmp_path, monkeypatch):
+    import nova.hub.assistant as A
+
+    done, laptop, phone = [], _Channel(), _Channel()
+    phone.name = "a phone call"
+    brain = _ListBrain({2: [("remind_me", {"text": "Coffee with Dana at Cartel", "when": "Saturday"})],
+                        4: [("remind_me", {"text": "Coffee with Dana at Cartel", "when": "Saturday"})]})
+    a = _assistant_with(tmp_path, brain, done)
+    await a.turn("it's coffee with Dana at Cartel on Saturday", laptop)
+    await a.turn("remind me about that", phone)                       # said on another device: not the same conversation
+    assert done == [] and len(phone.asked) == 1
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(A.time, "monotonic", lambda: clock["t"])
+    a._mine = [(clock["t"] - A.MINE_S - 1, laptop.name, "it's coffee with Dana at Cartel on Saturday")]
+    await a.turn("anything new", laptop)
+    await a.turn("remind me about that", laptop)                      # what he said is over ten minutes old
+    assert done == [] and len(laptop.asked) == 1

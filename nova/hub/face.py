@@ -11,6 +11,7 @@ The state is served to the hub itself (loopback) and to Manav's own devices.
 """
 from __future__ import annotations
 
+import secrets
 import threading
 import time
 from typing import Any, Callable
@@ -31,6 +32,10 @@ class Face:
         self._seq = 0
         self._open_until = 0.0   # conversation mode (ADR 0029): still listening without the name
         self.devices: Any = None
+        #: Different every time the hub starts. The page reloads itself when it changes, so a
+        #: screen left open across `nova-hub update` picks up the new page (2026-12-02: the focus
+        #: ring never showed because the face had kept the page from before the update).
+        self.build = secrets.token_hex(6)
         #: () -> {"left": seconds, "what": str, "off": bool} while a focus session is on (ADR 0043), else None
         self.focus: Any = None
 
@@ -69,7 +74,7 @@ class Face:
             if mode == "idle" and now < self._open_until:
                 mode = "listening"
             out = {"mode": mode, "heard": self._heard, "said": self._said, "source": self._source,
-                   "seq": self._seq}
+                   "seq": self._seq, "build": self.build}
         devices = self.devices
         out["laptop"] = bool(devices is not None and devices.online("laptop"))
         if self.focus is not None:

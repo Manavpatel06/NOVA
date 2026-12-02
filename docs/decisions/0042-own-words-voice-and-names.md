@@ -16,6 +16,11 @@ For a few small, undoable actions the floor is not applied when **the sentence h
 - he named that kind of thing (a cue word: remind, timer, list, task, log, done...) and at least a third of the
   words are his.
 
+"The sentence he just said" means his last few sentences on the same device (up to five, from the last ten
+minutes; added 2 Dec 2026): he often says what in one sentence and "remind me" in the next, and a reminder and
+a task for a meeting he had just described were held for "Nova, confirm". Only his own sentences count, never
+NOVA's replies or outside text.
+
 Skills that carry it: `remember` (no cue word: "remember" must not let an email choose the fact), `remind_me`,
 `set_timer`, `add_task`, `finish_task`, `log_it`. A reminder that phones him or rings as urgent still needs him to
 have said "call" or "urgent". The call is audited with its origin as before.

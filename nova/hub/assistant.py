@@ -20,6 +20,7 @@ laptop isn't connected, NOVA says so -- it never pretends.
 from __future__ import annotations
 
 import asyncio
+import time
 import dataclasses
 import inspect
 from typing import Any, Callable, Protocol
@@ -41,6 +42,9 @@ HUB_SKILLS = frozenset({
     "call_me",
     "build_project", "build_status",
 })
+MINE_S = 600.0       # his sentences from the last ten minutes count as his own words (ADR 0042)
+MINE_KEPT = 5        # ... at most this many
+
 NOT_HERE = "That needs your laptop, and it isn't connected right now (is it on, with NOVA Link running?)."
 #: never run remotely: applying an upgrade is the hub's own job (ADR 0024)
 NOT_REMOTE = frozenset({"apply_upgrade"})
@@ -287,7 +291,18 @@ class HubAssistant:
 
     async def _turn(self, text: str) -> str:
         dry = self._dry()
-        self._said = "" if dry is not None else text    # his own sentence this turn (ADR 0042); a loop has none
+        # his own words for the own-words rule (ADR 0042): this sentence and his last few on the same
+        # device. He often says what in one sentence and "remind me" in the next (2026-12-02: a reminder
+        # and a task for a meeting he had described two sentences earlier were held for "Nova, confirm").
+        # Only what he said: never NOVA's replies or outside text. A loop or a check has none.
+        if dry is not None:
+            self._said = ""
+        else:
+            now = time.monotonic()
+            where = getattr(self._channel, "name", "")
+            mine = [m for m in self.__dict__.get("_mine", []) if m[1] == where and now - m[0] <= MINE_S][-(MINE_KEPT - 1):]
+            self._mine = mine + [(now, where, text)]
+            self._said = " ".join(m[2] for m in self._mine)
         if dry is not None:
             brains = [b for _n, b in getattr(self.brain, "brains", [("", self.brain)]) if hasattr(b, "_history")]
             real = [(list(b._history), list(b._exchange_taint), b._last_turn_at) for b in brains]

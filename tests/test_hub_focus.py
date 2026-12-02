@@ -421,3 +421,14 @@ def test_starting_focus_is_his_own_words_and_stopping_never_needs_nova_confirm(t
     assert his_own(start, {"minutes": "25", "on": ""}, "let's do a pomodoro")
     assert not his_own(start, {"minutes": "240", "on": "replying to the vendor about the invoice"}, "anything from my professor")
     assert his_own(stop, {}, "I'm done") and not his_own(stop, {}, "")
+
+
+def test_the_face_page_reloads_itself_after_the_hub_restarts():
+    """2026-12-02: the focus ring never showed: the hub's screen had kept the page from before the update."""
+    from pathlib import Path
+
+    first, again = Face(), Face()
+    assert first.state()["build"] == first.state()["build"]          # steady while the hub runs
+    assert first.state()["build"] != again.state()["build"]          # new after a restart
+    page = (Path(T.__file__).parent / "face.html").read_text(encoding="utf-8")
+    assert "s.build !== build" in page and "location.reload()" in page

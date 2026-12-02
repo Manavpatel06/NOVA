@@ -18,7 +18,7 @@
 #   nova-hub ears on|off   the hub's own mic + speaker: say "Nova, ..." in the room
 #   nova-hub phone     give NOVA a real phone number (Plivo or Twilio): call it, or it calls you
 #   nova-hub apikey    use your monthly Claude API credit first (faster), Max plan after
-#   nova-hub face on|off   NOVA's live face as this laptop's desktop background, screen kept awake
+#   nova-hub face on|off|restart   NOVA's live face as this laptop's desktop background, screen kept awake
 #   nova-hub connect   your apps for NOVA: google (Gmail drafts + Calendar) | canvas | signin EMAIL | add | list
 #   nova-hub voice-reboot on|off   let "Nova, reboot the hub" (+ "Nova, confirm") restart this computer
 #   nova-hub tune [off]  quicker replies: Wi-Fi power saving off, CPU performance profile (asks first)
@@ -687,7 +687,17 @@ DESK
       fi
       good "face off; your normal wallpaper is back and the screen sleeps normally again"
       ;;
-    *) echo "usage: nova-hub face on|off" ;;
+    restart)
+      # the face app again, e.g. after an update (the page also reloads itself once it has this version)
+      if [[ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+        bad "run this in a terminal on the hub's own desktop (not over SSH)"; return 1
+      fi
+      pkill -f "hub/face/renderer.py" 2>/dev/null || true
+      sleep 1
+      nohup $launch >/dev/null 2>&1 &
+      good "NOVA's face restarted"
+      ;;
+    *) echo "usage: nova-hub face on|off|restart" ;;
   esac
 }
 

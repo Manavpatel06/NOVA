@@ -28,6 +28,11 @@ minutes left on the lab report. End it now?" and only ends the session when call
 from him (within 90 seconds). NOVA's brain calling it twice in one turn does not end the session. A plain "yes"
 is enough; time running out needs no question.
 
+**The face after an update (2 Dec):** the ring never showed on the hub's screen because the face app had kept
+the page from before the update (it only reloads when a load fails). The face state now carries a `build` that
+is new each time the hub starts, and the page reloads itself when it changes. A screen still showing a page
+from before this change needs one `nova-hub face restart`.
+
 ## NOVA speaking first (`Talk.announce`, link job kind `say`, `Ears.say`)
 Until now NOVA only spoke in answer to something. A nudge has to be said unasked, so:
 - the hub makes the voice for a line (the usual pieces) and gives the laptop a `say` job naming it;
