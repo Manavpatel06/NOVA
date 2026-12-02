@@ -65,6 +65,7 @@ class HubService:
         "/v1/connectors": "connectors_status",
         "/v1/heard": "heard_log",
         "/v1/memory/card": "put_card",
+        "/v1/memory/sessions": "put_sessions",
     }
 
     def __init__(
@@ -312,9 +313,9 @@ class HubService:
 
             store = default_store()
             out["memory"] = {"facts": len(store.facts()), "by_meaning": store._index() is not None}
-            card = store.card_path
-            out["memory"]["card_at"] = (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(card.stat().st_mtime))
-                                        if card.is_file() else "")      # the note about his Claude work (ADR 0044)
+            for key, path in (("card_at", store.card_path), ("sessions_at", store.sessions_path)):
+                out["memory"][key] = (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(path.stat().st_mtime))
+                                      if path.is_file() else "")      # what it knows of his Claude work (ADR 0044, 0045)
         except Exception:  # noqa: BLE001
             out["memory"] = {"facts": 0, "by_meaning": False}
         out["memory_synced_at"] = state.get("memory_synced_at", "")
@@ -474,19 +475,28 @@ class HubService:
         Empty text removes it."""
         from nova.memory.store import MAX_CARD_CHARS, default_store
 
+        return self._put_note(body, default_store().card_path, MAX_CARD_CHARS, "the note about his Claude work")
+
+    def put_sessions(self, body: Any) -> dict[str, Any]:
+        """His recent Claude sessions on the laptop, as NOVA Link lists them (ADR 0045): titles,
+        the project folder's name and when, nothing from inside the sessions."""
+        from nova.memory.store import MAX_SESSIONS_CHARS, default_store
+
+        return self._put_note(body, default_store().sessions_path, MAX_SESSIONS_CHARS, "the list of his Claude sessions")
+
+    def _put_note(self, body: Any, target: Path, limit: int, what: str) -> dict[str, Any]:
         if not isinstance(body, dict) or not isinstance(body.get("text"), str):
             raise HubError('body must be {"text": "..."}')
         text = "".join(ch for ch in body["text"] if ch in "\n\t" or ch >= " ").strip()
-        if len(text) > MAX_CARD_CHARS:
-            raise HubError(f"the note is at most {MAX_CARD_CHARS} characters")
-        target = default_store().card_path
+        if len(text) > limit:
+            raise HubError(f"{what} is at most {limit} characters")
         target.parent.mkdir(parents=True, exist_ok=True)
         real_parent = os.path.realpath(target.parent)
         if target.is_symlink() or (target.exists() and os.path.realpath(target) != os.path.join(real_parent, target.name)):
             raise HubError("refused: the note's place in memory is not a plain file")
         if not text:
             target.unlink(missing_ok=True)
-            _log.info("the note about his Claude work was removed")
+            _log.info("%s was removed", what)
             return {"ok": True, "chars": 0}
         tmp = target.with_name(target.name + ".tmp")
         tmp.unlink(missing_ok=True)      # never write through a planted link
@@ -494,7 +504,7 @@ class HubService:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text + "\n")
         os.replace(tmp, target)
-        _log.info("the note about his Claude work was updated (%d characters)", len(text))
+        _log.info("%s was updated (%d characters)", what, len(text))
         return {"ok": True, "chars": len(text)}
 
     def put_memory(self, body: Any) -> dict[str, Any]:

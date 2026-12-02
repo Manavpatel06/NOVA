@@ -261,6 +261,11 @@ def main(argv: list[str] | None = None) -> int:
 
     card = CardSync(MEMORY_DIR / "from_chat.md", link._post, connected=lambda: link.connected)
     threading.Thread(target=card.run, args=(stop_thread,), name="card", daemon=True).start()
+    if config.hub.claude_sessions:
+        from nova.claude_sessions import SessionSync     # titles of his recent Claude sessions (ADR 0045)
+
+        sessions = SessionSync(link._post, connected=lambda: link.connected)
+        threading.Thread(target=sessions.run, args=(stop_thread,), name="claude-sessions", daemon=True).start()
     stop = asyncio.Event()
     try:
         asyncio.run(link.serve(stop))

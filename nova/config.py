@@ -574,6 +574,8 @@ class HubConfig:
     #: Talking over NOVA (or pressing the talk key) stops its voice and takes what he says
     #: (ADR 0041). False: the mic is ignored while NOVA speaks, as before.
     barge_in: bool = True
+    #: NOVA Link tells NOVA the titles of his recent Claude sessions on the laptop (ADR 0045).
+    claude_sessions: bool = True
 
 
 @dataclass(frozen=True)
