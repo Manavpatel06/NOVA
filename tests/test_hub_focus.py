@@ -431,4 +431,25 @@ def test_the_face_page_reloads_itself_after_the_hub_restarts():
     assert first.state()["build"] == first.state()["build"]          # steady while the hub runs
     assert first.state()["build"] != again.state()["build"]          # new after a restart
     page = (Path(T.__file__).parent / "face.html").read_text(encoding="utf-8")
-    assert "s.build !== build" in page and "location.reload()" in page
+    assert "s.build !== pageBuild" in page and "location.reload()" in page
+
+
+def test_the_face_pages_script_parses(tmp_path):
+    """2026-12-02: a variable named like a function already in the page ("build") stopped the whole
+    script, and the hub's screen went blank. Any browser would refuse it; node says why."""
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node isn't installed here")
+    page = (Path(T.__file__).parent / "face.html").read_text(encoding="utf-8")
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", page, re.S)
+    assert scripts
+    for n, code in enumerate(scripts):
+        f = tmp_path / f"face{n}.js"
+        f.write_text(code, encoding="utf-8")
+        out = subprocess.run([node, "--check", str(f)], capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
