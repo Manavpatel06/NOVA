@@ -28,3 +28,7 @@ Desktop.ini
 
 # Cowork session outputs on this machine
 Claude outputs/
+
+# The build team's working rules and agent setup: kept on this machine, not published
+CLAUDE.md
+.claude/
