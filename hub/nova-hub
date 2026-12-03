@@ -185,7 +185,20 @@ ensure_embed_model() {
 
 cmd_update() {
   say "Updating NOVA"
-  git -C "$NOVA_DIR" pull --ff-only || { echo "Couldn't update (local changes?)."; return 1; }
+  if ! git -C "$NOVA_DIR" pull --ff-only; then
+    # GitHub's history was rewritten (2026-12-02: old commit lines cleaned up): a plain pull can't
+    # follow it. Move onto it only if nothing on the hub would be lost (reset --keep refuses otherwise).
+    git -C "$NOVA_DIR" fetch -q origin || { bad "couldn't reach GitHub"; return 1; }
+    local mine; mine=$(git -C "$NOVA_DIR" rev-list --count "origin/master..HEAD" 2>/dev/null || echo 0)
+    if git -C "$NOVA_DIR" merge-base --is-ancestor HEAD origin/master 2>/dev/null; then
+      bad "Couldn't update (local changes?)."; return 1
+    fi
+    note "NOVA's history on GitHub was rewritten; this hub has $mine commit(s) GitHub doesn't."
+    local answer
+    read -rp "   Move this hub onto GitHub's version? Files you changed here are kept or the move is refused. (y/n) " answer
+    [[ "$answer" =~ ^[Yy] ]] || { note "nothing changed"; return 1; }
+    git -C "$NOVA_DIR" reset --keep origin/master || { bad "refused: a file changed here would be lost"; return 1; }
+  fi
   "$PY" -m pip install -q --no-deps -e "$NOVA_DIR"
   ensure_embed_model
   install -m 755 "$NOVA_DIR/hub/nova-hub" "$HOME/.local/bin/nova-hub"
