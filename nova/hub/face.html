@@ -21,7 +21,11 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
 #said { text-shadow:0 2px 12px rgba(0,0,0,.8); color:var(--text); font-size:clamp(18px, 3.2vh, 30px); line-height:1.35; margin-top:8px; overflow:hidden; transition:opacity .6s; }
 #devices { position:absolute; bottom:18px; right:32px; color:var(--dim); font-size:14px; }
 #focus { position:absolute; bottom:18px; left:32px; color:var(--teal); font-size:15px; letter-spacing:.12em; text-transform:uppercase; }
-#focus.off { color:#FF6B6B; }
+#focus.off, #count.off, #count.off .what { color:#FF6B6B; }
+/* the focus countdown beside the ring (2026-12-03: "a live counter near the ring") */
+#count { position:absolute; display:none; color:var(--text); transform:translateY(-50%); white-space:nowrap; text-shadow:0 2px 14px rgba(0,0,0,.8); }
+#count .time { font-size:clamp(40px, 9vh, 88px); font-weight:200; letter-spacing:.02em; font-variant-numeric:tabular-nums; line-height:1; }
+#count .what { margin-top:10px; color:var(--teal); font-size:15px; letter-spacing:.18em; text-transform:uppercase; }
 .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
 .dot.on { background:var(--teal); }
 </style>
@@ -34,6 +38,7 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
   <div id="talk"><div id="heard"></div><div id="said"></div></div>
   <div id="devices"><span class="dot" id="laptopdot"></span>laptop</div>
   <div id="focus"></div>
+  <div id="count"><div class="time"></div><div class="what"></div></div>
 </div>
 <script nonce="__NONCE__">
 (() => {
@@ -43,7 +48,15 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
   const talkEl = document.getElementById("talk"), statusEl = document.getElementById("status"),
         heardEl = document.getElementById("heard"), saidEl = document.getElementById("said");
   const clockEl = document.getElementById("clock"), dateEl = document.getElementById("date"), dot = document.getElementById("laptopdot");
-  const focusEl = document.getElementById("focus");
+  const focusEl = document.getElementById("focus"), countEl = document.getElementById("count"),
+        countTime = countEl.querySelector(".time"), countWhat = countEl.querySelector(".what");
+  let focusEnd = 0, shownLeft = -1;      // when the session ends, on this page's clock; the second last shown
+
+  function clockText(s) {                // 1:05:09, 25:00, 0:42
+    const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+    const two = n => String(n).padStart(2, "0");
+    return h ? `${h}:${two(m)}:${two(sec)}` : `${m}:${two(sec)}`;
+  }
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let state = { mode: "idle", heard: "", said: "", seq: -1, laptop: false, source: "" };
   let lastChange = performance.now(), offline = false, pageBuild = null;
@@ -198,8 +211,23 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
     g.globalCompositeOperation = "source-over";
 
     const below = cy + base * 2.0;
+    let pushTalk = 0;                    // room the countdown takes under the status line on a narrow screen
+    if (state.focus && focusEnd) {       // the countdown ticks every second between the hub's updates
+      const left = Math.max(0, Math.ceil((focusEnd - now) / 1000));
+      if (left !== shownLeft) { shownLeft = left; countTime.textContent = clockText(left); }
+      const edge = cx + base * 2.3 * 1.2;          // the ring at its largest (it swells while NOVA speaks)
+      const room = W - edge;                        // beside the ring if there's space, else under the status line
+      if (room > 250) {
+        countEl.style.left = (edge + Math.min(40, room * 0.1)) + "px"; countEl.style.top = cy + "px";
+        countEl.style.textAlign = "left"; countEl.style.transform = "translateY(-50%)";
+      } else {
+        countEl.style.left = cx + "px"; countEl.style.top = (below + 40) + "px";
+        countEl.style.textAlign = "center"; countEl.style.transform = "translateX(-50%)";
+        pushTalk = countEl.offsetHeight + 24;
+      }
+    }
     statusEl.style.top = below + "px";
-    talkEl.style.top = (below + 34) + "px";
+    talkEl.style.top = (below + 34 + pushTalk) + "px";
     talkEl.style.bottom = "44px";
     requestAnimationFrame(draw);
   }
@@ -229,10 +257,13 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
       heardEl.style.opacity = saidEl.style.opacity = quiet ? 0 : 1;
       dot.classList.toggle("on", !!s.laptop);
       if (s.focus) {
-        const mins = Math.max(1, Math.round(s.focus.left / 60));
-        focusEl.textContent = (s.focus.off ? "off task" : "focus") + " · " + mins + " min" + (s.focus.what ? " · " + s.focus.what : "");
-        focusEl.classList.toggle("off", !!s.focus.off);
-      } else { focusEl.textContent = ""; }
+        const end = performance.now() + s.focus.left * 1000;
+        if (!focusEnd || Math.abs(end - focusEnd) > 1500) focusEnd = end;   // follow the hub, without jitter
+        countWhat.textContent = (s.focus.off ? "off task" : "focus") + (s.focus.what ? " · " + s.focus.what : "");
+        countEl.classList.toggle("off", !!s.focus.off);
+        countEl.style.display = "block";
+        focusEl.textContent = "";
+      } else { focusEnd = 0; shownLeft = -1; countEl.style.display = "none"; focusEl.textContent = ""; }
     } catch (e) {
       offline = true; statusEl.textContent = "reconnecting";
     }

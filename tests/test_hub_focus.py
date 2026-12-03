@@ -536,3 +536,15 @@ def test_novas_question_is_in_the_brains_history_so_a_plain_yes_has_context():
         assert noted == [("(NOVA said this to Manav by itself)", "Quick one: is the video you're watching for statistics?")]
     finally:
         stop.set()
+
+
+def test_the_face_has_a_countdown_that_ticks_between_the_hubs_updates():
+    """2026-12-03: "a live counter near the ring". The page counts down by its own clock every second
+    (the hub only says how many seconds are left), beside the ring, and goes away with the session."""
+    from pathlib import Path
+
+    page = (Path(T.__file__).parent / "face.html").read_text(encoding="utf-8")
+    assert 'id="count"' in page and "function clockText" in page
+    assert "focusEnd - now" in page                                   # ticks from the page's own clock
+    assert 'countEl.style.display = "none"' in page                   # hidden when no session is on
+    assert "tabular-nums" in page                                     # digits don't jiggle as they change
