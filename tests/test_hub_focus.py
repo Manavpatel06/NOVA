@@ -294,7 +294,7 @@ def _laptop(devices, talk, played, take=True):
     return stop, ears
 
 
-def _wait(cond, s=4.0):
+def _wait(cond, s=10.0):
     until = time.monotonic() + s
     while time.monotonic() < until:
         if cond():

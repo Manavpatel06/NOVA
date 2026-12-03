@@ -186,7 +186,8 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
     from nova.hub import tray as tray_mod
 
     tray = tray_mod.Tray(DATA_DIR / "tray.json")     # what loops prepared for him to decide on (ADR 0040)
-    local.update(tasks_mod.make_skills(tasks_mod.Tasks(MEMORY_DIR / "tasks.txt"), waiting=lambda: len(tray.items())))
+    task_list = tasks_mod.Tasks(MEMORY_DIR / "tasks.txt")
+    local.update(tasks_mod.make_skills(task_list, waiting=lambda: len(tray.items())))
     local.update(tray_mod.make_skills(tray))
     qlog = quicklog.QuickLog(MEMORY_DIR / "log.jsonl", money=config.hub.log_money)
     local.update(quicklog.make_skills(qlog))
@@ -208,12 +209,40 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
         threading.Thread(target=run, name="say-first", daemon=True).start()
 
     focus = focus_mod.Focus(DATA_DIR / "focus.json", say=say_first, log=lambda what, n: qlog.add(what, str(n)))
+    prefs = focus_mod.FocusPrefs(DATA_DIR / "focus_prefs.json")    # his switch and his own lists (ADR 0046)
     local.update(focus_mod.make_skills(
         focus, watching=lambda: devices is not None and devices.online("laptop"),
-        on_change=lambda: devices.kick("laptop") if devices is not None else None))
-    if devices is not None:        # the laptop reports three numbers with each check-in and is told when to look
+        on_change=lambda: devices.kick("laptop") if devices is not None else None, prefs=prefs))
+
+    if devices is not None:        # the laptop reports a few numbers with each check-in and is told when to look
         devices.on_poll = lambda name, body: focus.report(body.get("focus")) if name == "laptop" else None
-        devices.extra = lambda name: {"focus": focus.active()} if name == "laptop" else {}
+        devices.extra = lambda name: focus_mod.for_laptop(focus, prefs) if name == "laptop" else {}
+    from nova.hub import pocket as pocket_mod
+
+    pocket = pocket_mod.Pocket(DATA_DIR / "pocket.json", focus=focus,       # the iPhone's side (ADR 0046)
+                               done_today=lambda: task_list.counts()["done_today"],
+                               open_tasks=lambda: task_list.counts()["open"])
+    local.update(pocket_mod.make_skills(pocket))
+
+    def aloud(text: str) -> None:
+        """Also out loud on the laptop, if he asked for that; the phone alert is sent either way."""
+        if not saying.aloud():
+            return
+
+        def run() -> None:
+            t = holder.get("talk")
+            try:
+                if t is not None:
+                    t.announce("laptop", text)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("couldn't say an alert out loud (%s)", type(exc).__name__)
+
+        threading.Thread(target=run, name="say-aloud", daemon=True).start()
+
+    def loop_done(text: str) -> None:
+        if notify is not None:
+            notify(text)
+        aloud(text.split(" Say: Nova,")[0])        # out loud, "say Nova" is not needed: the conversation is open
     if face is not None:
         face.focus = focus.state
 
@@ -227,7 +256,7 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
         return text
 
     loops = loops_mod.Loops(DATA_DIR / "loops.json", DATA_DIR / "loop_results.json", run=run_loop,
-                            notify=notify)
+                            notify=loop_done)
     holder["loops"] = loops
     if config.hub.heads_up_hour >= 0:
         loops.ensure_briefing(config.hub.heads_up_hour)
@@ -248,6 +277,8 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
     talk.tray = tray
     talk.devices = devices
     talk.focus = focus
+    talk.pocket = pocket
+    talk.aloud = aloud
     talk.warm_up()
     return talk
 
@@ -378,6 +409,7 @@ def serve(config) -> int:
     service = HubService(model=model, data_dir=DATA_DIR, notifier=bark, brain=_brain(config, egress, audit),
                          forge=_forge(egress, bark.say), talk=talk, devices=devices, phone=phone, builder=builder, face=face)
     service.connectors = connectors
+    service.aloud = getattr(talk, "aloud", None)
     _hub_ears(config, talk)
     if service.talk is not None:
         from nova.brain.hub_tier import use_local_service

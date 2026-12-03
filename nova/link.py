@@ -89,7 +89,8 @@ class Link:
             self._announced = True
             backoff = 2.0
             if self.watch is not None and isinstance(out, dict):
-                self.watch.set(out.get("focus") is True)   # look at the screen only while a session is on
+                # look at the screen only while a session is on; his own lists come with it (ADR 0046)
+                self.watch.set(out.get("focus") is True, out.get("focus_fine"), out.get("focus_off"))
             for job in out.get("jobs", []) if isinstance(out, dict) else []:
                 task = asyncio.create_task(self._job(job))
                 running.add(task)

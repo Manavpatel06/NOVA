@@ -66,6 +66,7 @@ class HubService:
         "/v1/heard": "heard_log",
         "/v1/memory/card": "put_card",
         "/v1/memory/sessions": "put_sessions",
+        "/v1/iphone/opened": "iphone_opened",
     }
 
     def __init__(
@@ -101,6 +102,7 @@ class HubService:
         self._started = clock()
         self._model_lock = threading.Lock()
         self._state_path = self._data_dir / "hub_state.json"
+        self._spoken: set[Any] = set()      # reminders already said out loud (ADR 0046)
 
     def call(self, path: str, body: Any) -> dict[str, Any]:
         """One owner-only call made from inside the hub (NOVA's own skills)."""
@@ -171,6 +173,17 @@ class HubService:
             raise HubError(str(exc)) from None
 
     connectors: Any = None   # connected apps (ADR 0030), set by serve()
+    aloud: Any = None        # say a line out loud on the laptop too, when he has asked for that (ADR 0046)
+
+    def iphone_opened(self, body: Any) -> dict[str, Any]:
+        """His iPhone's Shortcuts automation: "he just opened this app" (ADR 0046). The answer is
+        one line for the phone to show, or an empty one."""
+        pocket = getattr(self.talk, "pocket", None)
+        if pocket is None:
+            return {"say": "", "count": 0}
+        if not isinstance(body, dict):
+            raise HubError('body must be {"app": "<name>"}')
+        return pocket.opened(body)
 
     def heard_log(self, body: Any = None) -> dict[str, Any]:
         """The last sentences NOVA acted on from the always-open mics, and why
@@ -295,6 +308,12 @@ class HubService:
             out["waiting"] = len(self.talk.tray.items())     # prepared by loops, not done (ADR 0040)
         except Exception:  # noqa: BLE001
             out["waiting"] = 0
+        pocket = getattr(self.talk, "pocket", None)
+        if pocket is not None:
+            try:
+                out["iphone_opens_today"] = pocket.today_total()     # has the phone's automation reached us (ADR 0046)
+            except Exception:  # noqa: BLE001
+                pass
         out["phone"] = bool(self.phone is not None and self.phone.configured())
         if out["phone"] and self.phone.last_event():
             out["phone_last"] = self.phone.last_event()   # a word and a time, never a number
@@ -390,6 +409,14 @@ class HubService:
 
         def send(item: dict[str, Any], late: bool) -> bool:
             ok = bool(self._notifier is not None and self._notifier.send(item, late))
+            if self.aloud is not None and item.get("sent", 0) == 0 and not late and item.get("id") not in self._spoken:
+                if len(self._spoken) > 500:
+                    self._spoken.clear()
+                self._spoken.add(item.get("id"))       # once, even if the phone alert has to be retried
+                try:
+                    self.aloud(f"Reminder: {item.get('text', '')}")      # the phone has it either way
+                except Exception:  # noqa: BLE001
+                    pass
             if item.get("call") and item.get("sent", 0) == 0 and self.phone is not None and self.phone.configured():
                 try:
                     self.phone.call_me(f"This is your reminder: {item.get('text', '')}")

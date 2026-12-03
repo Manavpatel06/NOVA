@@ -25,6 +25,7 @@
 #   nova-hub hearing fast|accurate   speech-to-text: base.en (~2.5x quicker) or small.en (fewer mistakes)
 #   nova-hub wifi      how good the hub's Wi-Fi is (signal, band, speed, power saving)
 #   nova-hub heard     the last things NOVA acted on from the mics, and why
+#   nova-hub iphone    the Shortcuts automation that tells NOVA when a distracting app opens on your iPhone
 set -uo pipefail
 
 NOVA_DIR="${NOVA_DIR:-$HOME/NOVA}"
@@ -396,6 +397,11 @@ cmd_doctor() {
     say "Waiting for you"
     note "$waiting prepared, none of it done: say \"Nova, what's waiting?\""
   fi
+  local opens; opens=$(jq -r '.iphone_opens_today // 0' <<<"$h")
+  if [[ "$opens" != "0" ]]; then
+    say "iPhone"
+    good "your phone's automation reached the hub $opens times today"
+  fi
   say "Connected apps"
   local apps; apps=$(jq -r '(.connectors // [])[] | "\(.name) \(.state)"' <<<"$h")
   if [[ -z "$apps" ]]; then
@@ -471,6 +477,33 @@ cmd_talk() {
   echo "   1. Install Tailscale on your iPhone and sign in with the same account."
   echo "   2. Open in Safari:   https://$name/"
   echo "   3. Share button -> Add to Home Screen, so NOVA opens like an app."
+}
+
+cmd_iphone() {
+  # ADR 0046. The phone tells the hub "this app just opened"; the hub answers with one line, or nothing.
+  local name; name=$(ts_name)
+  say "Your iPhone's side of focus"
+  if [[ -z "$name" ]]; then bad "Tailscale isn't up (run: nova-hub login)"; return 1; fi
+  echo "   On the iPhone (Tailscale on, same account), in the Shortcuts app:"
+  echo "   1. Automation tab -> + -> App -> pick the apps that pull you away -> Is Opened -> Run Immediately."
+  echo "   2. New Blank Automation, then add these actions in order:"
+  echo "      a. Get Contents of URL"
+  echo "           URL:     https://$name/v1/iphone/opened"
+  echo "           Method:  POST     Request Body: JSON     add a Text field:  app = Instagram"
+  echo "      b. Get Dictionary Value: Value for  say  in  Contents of URL"
+  echo "      c. If  Dictionary Value  has any value"
+  echo "      d.    Show Notification:  Dictionary Value"
+  echo "      e.    Go to Home Screen"
+  echo "         End If"
+  echo "   One automation covers every app you picked (NOVA then calls it by the one name you typed)."
+  echo "   For NOVA to name each app, make one automation per app."
+  local h; h="$(health)"
+  [[ -n "$h" ]] || h='{}'
+  local opens; opens=$(jq -r '.iphone_opens_today // 0' <<<"$h" 2>/dev/null)
+  if [[ "${opens:-0}" != "0" ]]; then good "the phone has reached the hub $opens times today"
+  else note "nothing from the phone yet today: open one of those apps to try it"; fi
+  echo "   It speaks up during a focus session, and in the morning if you say: Nova, turn on the morning rule."
+  echo "   Off switch: delete the automation on the phone."
 }
 
 cmd_ears() {
@@ -825,5 +858,6 @@ case "${1:-status}" in
   hearing) shift; cmd_hearing "$@" ;;
   wifi)   cmd_wifi ;;
   heard)  cmd_heard ;;
-  *) sed -n '2,28p' "$0"; exit 1 ;;
+  iphone) cmd_iphone ;;
+  *) sed -n '2,29p' "$0"; exit 1 ;;
 esac

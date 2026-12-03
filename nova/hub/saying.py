@@ -12,6 +12,10 @@ are two separate things here:
     Indian accent; the American and British ones are there too.
 
 Both are kept in data/saying.json on the hub and take effect at once.
+
+A third thing lives here since ADR 0046: whether reminders and finished loops (the morning
+briefing) are also said out loud on the laptop. Off until he asks ("Nova, say my reminders
+out loud"): a laptop that speaks by itself in a lecture hall is not a favour.
 """
 from __future__ import annotations
 
@@ -88,7 +92,8 @@ class Saying:
                 if isinstance(data.get("say_as"), dict) else {}
             voice, lang = data.get("voice"), data.get("lang")
             ok = isinstance(voice, str) and VOICE_RE.fullmatch(voice) and lang in LANGS
-            self._cache = {"voice": voice if ok else None, "lang": lang if ok else None, "say_as": dict(list(words.items())[:MAX_WORDS])}
+            self._cache = {"voice": voice if ok else None, "lang": lang if ok else None,
+                           "say_as": dict(list(words.items())[:MAX_WORDS]), "aloud": data.get("aloud") is True}
         return self._cache
 
     def _save(self, data: dict[str, Any]) -> None:
@@ -108,6 +113,15 @@ class Saying:
     def set_voice(self, voice: str, lang: str) -> None:
         with self._lock:
             self._save({**self._load(), "voice": voice, "lang": lang})
+
+    # --- reminders and loops out loud ----------------------------------------------------
+
+    def aloud(self) -> bool:
+        return self._load()["aloud"]
+
+    def set_aloud(self, on: bool) -> None:
+        with self._lock:
+            self._save({**self._load(), "aloud": bool(on)})
 
     # --- say-as -------------------------------------------------------------------------
 
@@ -176,7 +190,20 @@ def make_skills(saying: Saying, voice: Any) -> dict[str, Any]:
             return Reply(text=f"I couldn't learn that: {exc}.", success=False)
         return Reply(text=f"Got it: {word}.")
 
+    async def speak_alerts(ctx, on: str = "yes"):
+        yes = str(on).strip().lower() not in ("no", "false", "off", "stop", "0")
+        saying.set_aloud(yes)
+        return Reply(text="Okay. When the laptop is on, I'll say reminders and a finished briefing out loud there "
+                          "as well as sending them to your phone." if yes
+                     else "Okay, reminders go to your phone only.")
+
     return {
+        "speak_alerts": SkillSpec(
+            name="speak_alerts", tier=Tier.ACT,
+            examples=("say my reminders out loud", "tell me reminders on the laptop too", "stop saying reminders out loud"),
+            description="Whether NOVA also says reminders, timers and a finished morning briefing out loud on the "
+                        "laptop (they always go to his phone). Parameter: on (str: 'yes' or 'no').",
+            trusts_input=False, handler=speak_alerts, confirm_phrase="change whether I say reminders out loud ({on})"),
         "change_voice": SkillSpec(
             name="change_voice", tier=Tier.ACT,
             examples=("use the indian voice", "switch to a british accent", "go back to your old voice", "try the indian man voice"),

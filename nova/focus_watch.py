@@ -4,6 +4,10 @@ Runs inside NOVA Link, and only while the hub says a focus session is on. Every 
 seconds it looks at the foreground window, decides here "work", "off", "video" or "away", and adds
 those seconds to four counters. Each check-in with the hub hands over the four numbers
 and nothing else: no window title, site or app name ever leaves this machine.
+
+His own lists (ADR 0046) come the other way: "Discord is fine during focus" is kept on the hub
+and handed to this watcher with the check-in, as plain words to look for in the app's name
+or the window's title. They win over the lists below.
 """
 from __future__ import annotations
 
@@ -35,9 +39,30 @@ STUDY = re.compile(r"(?i)\b(lecture|lectures|tutorial|course|lesson|explained|ex
                    r"system design|exam|revision|study with me|full course|for beginners)\b")
 
 
-def classify(exe: str, title: str) -> str:
-    """"work", "off" or "video" (a video that may or may not be study) for the window in front."""
+MAX_WORDS, MAX_WORD = 30, 30
+
+
+def _words(got: Any) -> tuple[str, ...]:
+    """His list as the hub sent it, taken only if it is what it should be: a few short plain words."""
+    if not isinstance(got, (list, tuple)):
+        return ()
+    return tuple(w.lower() for w in got if isinstance(w, str) and 2 <= len(w) <= MAX_WORD)[:MAX_WORDS]
+
+
+def _named(words: tuple[str, ...], text: str) -> bool:
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", text) for w in words)
+
+
+def classify(exe: str, title: str, fine: tuple[str, ...] = (), off: tuple[str, ...] = ()) -> str:
+    """"work", "off" or "video" (a video that may or may not be study) for the window in front.
+    `fine` and `off`: his own words for what counts, which win over NOVA's lists."""
     exe, title = (exe or "").lower(), title or ""
+    if fine or off:
+        text = f"{exe.removesuffix('.exe')} {title.lower()}"
+        if _named(fine, text):
+            return "work"
+        if _named(off, text):
+            return "off"
     if exe in OFF_APPS:
         return "off"
     if exe in BROWSERS:
@@ -80,10 +105,13 @@ class FocusWatch:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._broken = False
+        self._fine: tuple[str, ...] = ()
+        self._off: tuple[str, ...] = ()
 
-    def set(self, on: bool) -> None:
-        """The hub says a focus session is on (or over)."""
+    def set(self, on: bool, fine: Any = None, off: Any = None) -> None:
+        """The hub says a focus session is on (or over), and what he has said counts."""
         with self._lock:
+            self._fine, self._off = _words(fine), _words(off)
             if on == self._on:
                 return
             self._on = on
@@ -99,7 +127,7 @@ class FocusWatch:
         """One look at the screen: PERIOD_S more of whatever is in front."""
         try:
             front = self._front()
-            kind = classify(*front) if front else "away"
+            kind = classify(front[0], front[1], self._fine, self._off) if front else "away"
             # no key or mouse for two minutes is someone gone -- unless he is watching or reading in a
             # browser, which needs neither (2026-12-02: a video he was watching counted as "away")
             if kind == "work" and front and front[0].lower() not in BROWSERS and self._idle_s() >= AWAY_AFTER_S:
