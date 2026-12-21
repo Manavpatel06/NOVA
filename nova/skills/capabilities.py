@@ -55,6 +55,7 @@ _AREAS: tuple[tuple[str, str], ...] = (
     ("web", "search Google and YouTube or open websites"),
     ("media", "play, pause and skip music"),
     ("weather", "check the weather"),
+    ("files", "find, read, write, move and tidy your files"),
     ("battery", "your battery"),
     ("screenshot", "take screenshots"),
     ("power", "lock, sleep or shut down the computer"),

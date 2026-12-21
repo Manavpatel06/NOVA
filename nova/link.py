@@ -120,6 +120,18 @@ class Link:
                   and isinstance(params.get("parts"), int) and not isinstance(params.get("parts"), bool)
                   and self.ears.say(params["id"], params["parts"]))
             return {"text": "", "success": bool(ok)}
+        if kind == "hands":    # one step of a job on the screen; what is risky is decided there (ADR 0047)
+            import json as _json
+
+            from nova.hands import Hands
+
+            if getattr(self, "hands", None) is None:
+                self.hands = Hands()
+            out = await asyncio.to_thread(self.hands.step, params)
+            op = params.get("op") if isinstance(params, dict) else ""
+            self.audit.record({"kind": "link.hands", "op": str(op)[:12], "success": bool(out.get("ok")),
+                               "asked": bool(out.get("ask")), "refused": bool(out.get("never"))})   # never what was on the screen
+            return {"text": _json.dumps(out), "success": bool(out.get("ok"))}
         spec = get_skill(name) if isinstance(name, str) else None
         if spec is None or kind not in ("run", "resolve") or not isinstance(params, dict):
             return {"text": "This laptop can't do that.", "success": False}

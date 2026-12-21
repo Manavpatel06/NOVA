@@ -33,7 +33,7 @@ import re
 import time
 from typing import Any, Callable
 
-from nova.brain.agent import AgentResult, InvokeTool, SYSTEM_PROMPT, _memory_context, tool_definitions
+from nova.brain.agent import AgentResult, InvokeTool, SYSTEM_PROMPT, _memory_context, tool_definitions, tool_params
 from nova.config import Config
 from nova.log import get_logger
 from nova.security.redact import redact
@@ -102,7 +102,7 @@ def parse_reply(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _actions(obj: dict[str, Any]) -> list[tuple[str, dict[str, str]]]:
+def _actions(obj: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     out = []
     for a in obj.get("actions") or []:
         if not isinstance(a, dict) or not isinstance(a.get("tool"), str):
@@ -110,7 +110,7 @@ def _actions(obj: dict[str, Any]) -> list[tuple[str, dict[str, str]]]:
         params = a.get("params") or {}
         if not isinstance(params, dict):
             params = {}
-        out.append((a["tool"], {str(k): str(v) for k, v in params.items()}))
+        out.append((a["tool"], params))
     return out[:5]
 
 
@@ -246,6 +246,7 @@ class MaxBrain:
             all_ok = True
             for name, params in todo:
                 tools_ran = True
+                params = tool_params(skills.get(name), params)      # lists stay lists for a connected app
                 try:
                     out, ok = await invoke_tool(name, self._aliases.restore(params), tainted)
                 except Exception as exc:  # noqa: BLE001

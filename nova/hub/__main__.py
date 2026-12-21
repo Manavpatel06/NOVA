@@ -263,6 +263,11 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
         if connectors is not None and any(s.get("name") == "google" and s.get("state") != "off" for s in connectors.status()):
             loops.ensure_triage(config.hub.heads_up_hour)     # needs his mail: made the first start after Google is connected
     local.update(loops_mod.make_skills(loops))
+    from nova.hub import laptop_job as laptop_mod
+
+    local.update(laptop_mod.make_skills(laptop_mod.Switch(DATA_DIR / "hands.json"),       # hands on the laptop (ADR 0047)
+                                        start=lambda ctx: holder["a"].laptop_job(ctx),
+                                        online=lambda: devices is not None and devices.online("laptop")))
     assistant = HubAssistant(config, audit=audit, egress=egress, devices=devices, connectors=connectors,
                              local_skills=local)
     holder["a"] = assistant

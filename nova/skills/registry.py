@@ -95,6 +95,11 @@ _FRIENDLY_DENIAL_TEXT: dict[str, str] = {
 }
 
 
+def not_approved(text: str) -> bool:
+    """Was this reply "Manav didn't approve it" rather than "it was tried and failed"?"""
+    return text in (_FRIENDLY_DENIAL_TEXT["confirm_declined"], _FRIENDLY_DENIAL_TEXT["confirm_timed_out"])
+
+
 def _spoken_denial_text(reason: str) -> str:
     """Turn a CONFIRM-denial machine reason into a sentence Manav can act
     on (F67). A reason with no mapping falls back to a generic-but-honest

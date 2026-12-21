@@ -128,12 +128,12 @@ brain:
   # questions that need real thinking (explain, compare, plan, write, solve,
   # "think hard") go to this stronger model in api mode; "" = always `model`
   hard_model: claude-sonnet-5-5
-  max_tokens: 600
-  max_steps: 6
+  max_tokens: 2000        # room for a whole email draft; replies stay short because the prompt says so
+  max_steps: 14           # actions in a row for one request
   history_turns: 8
   history_idle_s: 600
   web_search: true
-  request_timeout_s: 20
+  request_timeout_s: 40
   # the hub uses the monthly API credit until this estimated spend, then the
   # Max plan until the 1st (docs/decisions/0026; credit is $100/month)
   api_budget_usd: 90

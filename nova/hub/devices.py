@@ -174,8 +174,8 @@ class Devices:
 
     def submit(self, name: str, kind: str, skill: str, params: dict[str, Any]) -> cf.Future:
         """Queue one job; the future gets {"text", "success", ...}."""
-        if kind not in ("run", "resolve", "update", "say"):
-            raise DeviceError("kind must be run, resolve, update or say")
+        if kind not in ("run", "resolve", "update", "say", "hands"):
+            raise DeviceError("kind must be run, resolve, update, say or hands")
         _, dev = self._device(name)
         jid = secrets.token_hex(8)
         fut: cf.Future = cf.Future()

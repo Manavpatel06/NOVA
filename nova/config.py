@@ -448,16 +448,17 @@ class BrainConfig:
     #: go to this stronger model; commands and small talk stay on `model`.
     #: Empty = always `model`.
     hard_model: str = "claude-sonnet-5-5"
-    max_tokens: int = field(default=600, metadata={"bounds": Bounds(lo=64, hi=4096)})
+    max_tokens: int = field(default=2000, metadata={"bounds": Bounds(lo=64, hi=4096)})
     #: tool-use rounds per sentence ("open YouTube in Brave and play lofi" = 2-3)
-    max_steps: int = field(default=6, metadata={"bounds": Bounds(lo=1, hi=12)})
+    #: 6 until 2026-12-21: "read the email, then draft a reply" used them all and he heard nothing useful
+    max_steps: int = field(default=14, metadata={"bounds": Bounds(lo=1, hi=40)})
     #: conversation memory: last N exchanges, forgotten after this much silence
     history_turns: int = field(default=8, metadata={"bounds": Bounds(lo=0, hi=40)})
     history_idle_s: float = field(default=600.0, metadata={"bounds": Bounds(lo=0.0, hi=86400.0)})
     #: let Claude search the web for questions it can't answer from memory
     #: ($10 per 1,000 searches on top of tokens; results are untrusted input)
     web_search: bool = True
-    request_timeout_s: float = field(default=20.0, metadata={"bounds": Bounds(lo=2.0, hi=120.0)})
+    request_timeout_s: float = field(default=40.0, metadata={"bounds": Bounds(lo=2.0, hi=120.0)})
     #: NOVA's journal (nova/memory): append each answered, addressed sentence
     #: to data/memory/journal/<day>.md. Never wake-armed turns.
     journal: bool = True

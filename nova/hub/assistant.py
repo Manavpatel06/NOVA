@@ -23,6 +23,7 @@ import asyncio
 import time
 import dataclasses
 import inspect
+import re
 from typing import Any, Callable, Protocol
 
 from nova.log import get_logger
@@ -30,6 +31,7 @@ from nova import problems
 from nova.security.ladder import Ladder
 from nova.security.tiers import ArmedBy, Origin
 from nova.security.voice_confirm import VoiceConfirmChannel
+from nova.skills.registry import not_approved
 
 _log = get_logger("hub.assistant")
 
@@ -52,6 +54,22 @@ LAPTOP = "laptop"
 RUN_TIMEOUT_S = 60.0
 RESOLVE_TIMEOUT_S = 10.0
 NO_BRAIN = "I can't think right now: Claude isn't reachable from the hub. Simple commands still work."
+
+
+#: what a failure was about, for `nova-hub doctor`: a kind picked from this list, never the reply itself
+_WHY = (
+    ("not found", re.compile(r"(?i)\bnot ?found\b|\b404\b|no such|couldn't find|nothing with")),
+    ("needs signing in again (nova-hub connect signin)", re.compile(r"(?i)\b401\b|unauthori[sz]ed|invalid_grant|re-?auth|authenticat|credentials|sign.?in")),
+    ("not allowed by the account", re.compile(r"(?i)\b403\b|forbidden|permission|insufficient|scope")),
+    ("too many requests", re.compile(r"(?i)\b429\b|rate.?limit|quota")),
+    ("wrong or missing details", re.compile(r"(?i)\b400\b|validation error|invalid|required|bad request|missing")),
+    ("no answer in time", re.compile(r"(?i)time.?out|timed out|didn't answer|in time|stopped|isn't running")),
+)
+
+
+def why(text: str) -> str:
+    """Why a skill couldn't, in a few fixed words (2026-12-21: "said it couldn't" explained nothing)."""
+    return next((kind for kind, pat in _WHY if pat.search(text or "")), "said it couldn't")
 
 
 class Channel(Protocol):
@@ -151,10 +169,11 @@ class HubAssistant:
         self._proxies[name] = proxy
         return proxy
 
-    async def _on_device(self, device: str, kind: str, skill: str, params: dict, timeout: float) -> dict:
+    async def _on_device(self, device: str, kind: str, skill: str, params: dict, timeout: float,
+                         needs_skill: bool = True) -> dict:
         if self.devices is None or not self.devices.online(device):
             return {"text": NOT_HERE, "success": False}
-        if skill not in self.devices.skills(device):
+        if needs_skill and skill not in self.devices.skills(device):
             return {"text": f"Your {device} doesn't have {skill.replace('_', ' ')} (update NOVA there).",
                     "success": False}
         fut = self.devices.submit(device, kind, skill, params)
@@ -163,6 +182,45 @@ class HubAssistant:
         except (asyncio.TimeoutError, asyncio.CancelledError):
             self.devices.give_up(fut)
             return {"text": f"Your {device} didn't answer in time.", "success": False}
+
+    def laptop_job(self, ctx: Any) -> Any | None:
+        """The worker behind `use_laptop` (ADR 0047), or None without the API credit: every step is
+        its own small request, so the Max plan's one long session is no use for it."""
+        import json
+
+        from nova.brain.keys import get_api_key
+        from nova.hub.laptop_job import STEP_TIMEOUT_S, LaptopJob
+        from nova.security.tiers import Tier
+        from nova.skills.registry import SkillSpec
+
+        if get_api_key() is None or (self.spend is not None and not self.spend.allowed()):
+            return None
+
+        async def step(params: dict) -> dict:
+            out = await self._on_device(LAPTOP, "hands", "", params, STEP_TIMEOUT_S, needs_skill=False)
+            try:
+                got = json.loads(out.get("text") or "")
+            except ValueError:
+                got = None
+            if isinstance(got, dict):
+                return got
+            return {"ok": False, "why": str(out.get("text") or "the laptop didn't answer")[:200]}
+
+        async def run(skill: str, params: dict) -> dict:
+            return await self._on_device(LAPTOP, "run", skill, params, RUN_TIMEOUT_S)
+
+        async def nothing(ctx: Any) -> None:
+            return None
+
+        async def ask(what: str) -> bool:
+            # through the ladder like any risky action: "Nova, confirm", and it is in the audit log
+            spec = SkillSpec(name="laptop_step", tier=Tier.CONFIRM, examples=("x",), description="one step on the laptop",
+                             trusts_input=False, handler=nothing, confirm_phrase="{what}")
+            return (await ctx.ladder.authorize(spec, {"what": what})).allowed
+
+        return LaptopJob(egress=self.egress, key=get_api_key, model=self.config.brain.hard_model or self.config.brain.model,
+                         spend=lambda: self.spend, step=step, run=run, ask=ask,
+                         redact_terms=tuple(self.config.security.redact_terms))
 
     def _offline(self, name: str) -> bool:
         return self.is_remote(name) and (self.devices is None or not self.devices.online(LAPTOP))
@@ -354,6 +412,7 @@ class HubAssistant:
         if self.brain is None or not self.brain.available():
             return NO_BRAIN
         ran: list[str] = []
+        refused: set[str] = set()      # what he was asked about in this turn and didn't approve
         allowed = self.skills()
 
         async def invoke_tool(name: str, params: dict[str, Any], tainted: bool) -> tuple[str, bool]:
@@ -367,6 +426,9 @@ class HubAssistant:
             if spec is None or self._offline(name):
                 problems.note("skill", f"{name}: " + ("not a skill NOVA has" if spec is None else "its device is offline"))
                 return NOT_HERE, False
+            if name in refused:        # one question per turn: asking again is nagging, not helping
+                return ("You already asked him about this and he didn't approve it, so it was not done. "
+                        "Don't try it again now; tell him it's ready when he wants it."), False
             ran.append(name)
             self._strict = tainted
             try:
@@ -381,8 +443,11 @@ class HubAssistant:
                 self._strict = False
             if reply.success:
                 self._actions.append(name)
+            elif not_approved(reply.text):
+                refused.add(name)
+                problems.note("not approved", f"{name}: asked, and it wasn't confirmed")
             else:
-                problems.note("skill", f"{name}: said it couldn't")
+                problems.note("skill", f"{name}: {why(reply.text)}")
             return reply.text, reply.success
 
         try:

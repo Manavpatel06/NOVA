@@ -230,6 +230,9 @@ def parse_accounts(typed: str) -> dict[str, str]:
     return accounts
 
 
+_NOT_THERE = re.compile(r"(?i)\bnot ?found\b|\b404\b|invalid id")
+
+
 def make_skill(connectors: "Connectors", cname: str, entry: dict[str, Any], tool: dict[str, Any]) -> Any:
     from nova.skills.registry import Reply, SkillSpec
 
@@ -247,21 +250,35 @@ def make_skill(connectors: "Connectors", cname: str, entry: dict[str, Any], tool
         if len(accounts) == 1 and acct in schema["required"]:
             schema["required"].remove(acct)
     required = set(schema["required"])
+    read_only = tier_for(tool).value == "read"
 
     async def handler(ctx, **params):
         import asyncio
 
         args = {k: _coerce(v, props.get(k, {})) for k, v in params.items() if v is not None}
+        others: list[str] = []
         if acct in props and accounts:
             label = str(args.get(acct) or (next(iter(accounts)) if len(accounts) == 1 else "")).strip().lower()
             if label not in accounts:
                 return Reply(text=f"Which account? I know {', '.join(sorted(accounts))}.", success=False)
             args[acct] = accounts[label]
+            others = [a for a in sorted(accounts) if a != label]
+        found_in = ""
         try:
             text, is_error = await asyncio.to_thread(connectors.call, cname, tname, args)
+            # an email's id only exists in the account it came from, and it is easy to look in the
+            # other one. Looking changes nothing, so a look-up that finds nothing tries them all.
+            if is_error and read_only and _NOT_THERE.search(text):
+                for label in others:
+                    again, bad = await asyncio.to_thread(connectors.call, cname, tname, {**args, acct: accounts[label]})
+                    if not bad:
+                        text, is_error, found_in = again, False, label
+                        break
         except Exception as exc:  # noqa: BLE001
             _log.warning("%s.%s failed (%s)", cname, tname, type(exc).__name__)
             return Reply(text=f"{cname.capitalize()} didn't answer ({exc}).", success=False)
+        if found_in:
+            text = f"(this was in the {found_in} account)\n{text}"
         text = text.strip()
         if len(text) > MAX_RESULT:
             text = text[:MAX_RESULT] + " ...(cut)"
