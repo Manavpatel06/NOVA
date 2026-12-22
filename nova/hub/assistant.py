@@ -83,6 +83,14 @@ _DOING = {
 }
 
 
+_SLOW = frozenset({"use_laptop", "canvas_due", "weather", "briefing", "build_project", "read_file", "tidy_folder", "hub_status"})
+
+
+def slow(name: str) -> bool:
+    """Does this take long enough that silence would feel like nothing is happening?"""
+    return name in _SLOW or name.startswith("google_") and name != "google_search"
+
+
 def doing(name: str) -> str:
     return next((v for k, v in _DOING.items() if k == name or (name.startswith("google_") and k in name)),
                 name.replace("google_", "").replace("_", " ").capitalize())
@@ -472,6 +480,9 @@ class HubAssistant:
                         "Don't try it again now; tell him it's ready when he wants it."), False
             ran.append(name)
             self._show("step", doing(name))
+            on_tool = getattr(self._channel, "on_tool", None)
+            if on_tool is not None:          # a word before a wait ("Checking your calendar."), nothing before a quick thing
+                on_tool(doing(name) + "." if slow(name) else "")
             self._strict = tainted
             channel = getattr(self.ladder, "_confirm_channel", None)
             if hasattr(channel, "said"):

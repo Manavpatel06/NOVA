@@ -193,7 +193,12 @@ class Link:
             body["addressed"] = True   # said with the talk key held (ADR 0036)
         if interrupt:
             body["interrupt"] = True   # said over NOVA's voice, which stopped for it (ADR 0041)
+        if self.ears is not None:
+            body["live"] = True        # this helper can play a reply that is still being written (ADR 0051)
         return self._post("/v1/link/hear", body, 200.0)
+
+    def playing(self, speech_id: str, part: int, secs: float, cut: bool) -> None:
+        self._post("/v1/link/playing", {"id": speech_id, "part": part, "secs": round(secs, 2), **({"cut": True} if cut else {})}, 5.0)
 
 
 async def _sleep(stop: asyncio.Event, seconds: float) -> None:
@@ -260,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
             if held is None:
                 _log.warning("The talk key %r isn't one NOVA Link knows (or this isn't Windows); "
                              "say \"Nova, ...\" instead", config.hub.talk_key)
-        ears = Ears(link.hear, listening=lambda: link.connected, more=link.more, held=held,
+        ears = Ears(link.hear, listening=lambda: link.connected, more=link.more, held=held, playing=link.playing,
                     barge_in=config.hub.barge_in,
                     silence_ms=config.wake.vad_silence_ms, max_ms=config.wake.max_utterance_ms,
                     min_speech_ms=config.wake.min_speech_ms)

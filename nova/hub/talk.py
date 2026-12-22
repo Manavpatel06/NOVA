@@ -34,6 +34,7 @@ REPLY_WAIT_S = 170.0     # how long one request waits for NOVA's next words
 MAX_SESSIONS = 8
 SPEECH_KEEP_S = 180.0    # pieces of a long reply's speech are kept this long
 SPEECH_WAIT_S = 30.0
+LIVE_WAIT_S = 12.0       # one request for the next piece of a reply still being written; the device asks again
 MAX_SPEECH_JOBS = 16
 PIECE_MAX = 200          # no piece is longer than this
 #: The most characters in the 1st, 2nd, 3rd... piece of a reply (2026-11-30, "the voice takes time").
@@ -157,6 +158,8 @@ class _Session:
         self.replied_at = 0.0
         self.recent: list[tuple[str, str]] = []
         self.prespeak: _Prespeak | None = None
+        self.live: _Live | None = None
+        self.follow: asyncio.Task | None = None      # waits for the end of the reply being spoken
         self.speech: str | None = None      # the reply still being spoken, so a new turn can drop the rest of it
         self.dry_calls: list | None = None
         #: never reused (id() is, once a session is gone: a later check then
@@ -226,6 +229,144 @@ class _Prespeak:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
+
+
+PAUSE_END, PAUSE_CLAUSE, PAUSE_NONE = 0.20, 0.09, 0.02     # seconds of quiet after a piece, by how it ends
+
+
+def shape(wav: bytes, text: str) -> bytes:
+    """A piece's sound with the pause its punctuation asks for. Kokoro leaves 30-55 ms before and 70-80 ms
+    after every piece, which is a stumble in the middle of a clause and too little after a full stop."""
+    import io
+    import wave
+
+    import numpy as np
+
+    from nova.hub.voice import to_wav
+
+    try:
+        with wave.open(io.BytesIO(wav)) as w:
+            rate, pcm = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    except Exception:  # noqa: BLE001 -- not a WAV this understands: leave it alone
+        return wav
+    loud = np.nonzero(np.abs(pcm.astype(np.int32)) > 330)[0]
+    if not len(loud):
+        return wav
+    end = text.rstrip("\"')")[-1:]
+    pause = PAUSE_END if end and end in ".!?…" else PAUSE_CLAUSE if end and end in ",;:-\u2013\u2014" else PAUSE_NONE
+    body = pcm[max(0, int(loud[0]) - int(0.012 * rate)): int(loud[-1]) + int(0.03 * rate)]
+    return to_wav(np.concatenate([body, np.zeros(int(pause * rate), dtype=pcm.dtype)]).astype("<i2").tobytes(), rate)
+
+
+class _Live:
+    """A reply that is spoken while Claude is still writing it (ADR 0051). The first sound used to wait for
+    the whole reply: 4 to 6 s on the hub, 2026-12-22. Pieces that can't change any more are voiced as they
+    appear; the device keeps asking for the next one until it is told that was the last."""
+
+    def __init__(self, voice: Any) -> None:
+        self._voice = voice
+        self.cond = threading.Condition()
+        self.texts: list[str] = []
+        self.parts: list[bytes | None] = []
+        self.closed = self.cancelled = False
+        self.at = time.monotonic()
+        self._step, self._base = "", 0            # the words of Claude's current step, and where they start in texts
+        self._running = False
+
+    # job["..."] is how the older kind of speech is kept; the shared code reads both the same way
+    def __getitem__(self, key: str) -> Any:
+        return getattr(self, key)
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        setattr(self, key, value)
+
+    def _add(self, pieces: list[str]) -> None:     # with cond held
+        for p in pieces:
+            if p:
+                self.texts.append(p)
+                self.parts.append(None)
+        self.at = time.monotonic()
+        if not self._running and any(p is None for p in self.parts):
+            self._running = True
+            threading.Thread(target=self._run, name="live-voice", daemon=True).start()
+        self.cond.notify_all()
+
+    def feed(self, so_far: str) -> None:
+        """Claude's words so far, in this step."""
+        text = " ".join((so_far or "").split())
+        with self.cond:
+            if self.closed or self.cancelled or not text:
+                return
+            if len(text) < len(self._step):         # a new step began
+                self._base = len(self.texts)
+            self._step = text
+            self._add(split_speech(text)[:-1][len(self.texts) - self._base:])
+
+    def pause(self, saying: str = "") -> None:
+        """Claude stopped to use a tool that takes a moment: say what it had written, or `saying` if
+        nothing has been said yet. An empty `saying` means the tool is quick: say nothing extra."""
+        with self.cond:
+            if self.closed or self.cancelled:
+                return
+            if saying:
+                rest = split_speech(self._step)[len(self.texts) - self._base:] if self._step else []
+                self._add(rest or ([saying] if not self.texts else []))
+            self._step, self._base = "", len(self.texts)
+
+    def finish(self, final: str) -> None:
+        final = " ".join((final or "").split())
+        with self.cond:
+            if self.closed:
+                return
+            mine = self.texts[self._base:]
+            pieces = split_speech(final) if final else []
+            if pieces[: len(mine)] == mine:
+                rest = pieces[len(mine):]
+            elif mine and final.startswith(" ".join(mine)):
+                rest = split_speech(final[len(" ".join(mine)):].strip())
+            else:
+                rest = pieces
+            self._add(rest)
+            self.closed = True
+            self.cond.notify_all()
+
+    def _run(self) -> None:
+        while True:
+            with self.cond:
+                i = next((n for n, p in enumerate(self.parts) if p is None), None)
+                if i is None or self.cancelled:
+                    self._running = False
+                    self.cond.notify_all()
+                    return
+                text = self.texts[i]
+            try:
+                later = getattr(self._voice, "speak_later", self._voice.speak)
+                audio = shape((self._voice.speak if i == 0 else later)(voiced(text, last=False)), text)
+            except Exception as exc:  # noqa: BLE001 -- that piece is silent, the rest still comes
+                _log.warning("speech failed (%s)", type(exc).__name__)
+                audio = b""
+            with self.cond:
+                self.parts[i] = audio
+                self.cond.notify_all()
+
+    def first(self, wait_s: float) -> bytes | None:
+        """The first piece's sound; None when the reply turned out to have no words."""
+        with self.cond:
+            self.cond.wait_for(lambda: (self.parts and self.parts[0] is not None) or (self.closed and not self.parts)
+                               or self.cancelled, timeout=wait_s)
+            return self.parts[0] if self.parts else None
+
+    def get(self, part: int, wait_s: float) -> dict[str, Any]:
+        with self.cond:
+            self.cond.wait_for(lambda: self.cancelled or (part < len(self.parts) and self.parts[part] is not None)
+                               or (self.closed and part >= len(self.parts)), timeout=wait_s)
+            self.at = time.monotonic()
+            if self.cancelled or (self.closed and part >= len(self.parts)):
+                return {"audio": "", "last": True}
+            if part >= len(self.parts) or self.parts[part] is None:
+                return {"audio": "", "last": False, "wait": True}         # still working: ask again
+            return {"audio": base64.b64encode(self.parts[part]).decode("ascii"),
+                    "last": self.closed and part == len(self.parts) - 1}
 
 
 class _PageChannel:
@@ -377,7 +518,8 @@ class Talk:
             return {"ignored": True}      # sound that only looked like words to Whisper
         return self._timed(self._with_stt(stt_ms, self.hear_text(device, heard, want_audio=body.get("speak"),
                                                                  confidence=confidence, addressed=addressed,
-                                                                 interrupt=interrupt)), t0)
+                                                                 interrupt=interrupt,
+                                                                 live=body.get("live") is True)), t0)
 
     def _heard_scored(self, audio: str) -> tuple[str, float]:
         scored = getattr(self.voice, "transcribe_scored", None)
@@ -420,7 +562,8 @@ class Talk:
                                "why": why, "confidence": round(float(confidence), 2)})
 
     def hear_text(self, device: str, heard: str, *, want_audio: Any = True,
-                  confidence: float = 0.0, addressed: bool = False, interrupt: bool = False) -> dict[str, Any]:
+                  confidence: float = 0.0, addressed: bool = False, interrupt: bool = False,
+                  live: bool = False) -> dict[str, Any]:
         """interrupt: he said this while NOVA was speaking and the device stopped NOVA's voice for
         it. {"ignored": true} tells the device it wasn't for NOVA (it carries on speaking);
         {"stopped": true} that he only wanted quiet; anything else is NOVA's answer to it."""
@@ -430,9 +573,13 @@ class Talk:
 
         session = self._session(f"device-{device}")
         heard = (heard or "").strip()
+        live = live and want_audio is not False and self.voice_ready()
         if session.answer is not None and not session.answer.done():
             if not heard:
                 return {"ignored": True}
+            if live:                                  # what NOVA says after his answer is a new stretch of speech
+                self._cancel_speech(session)
+                session.live = _Live(self.voice)
             self._loop.call_soon_threadsafe(_set, session.answer, heard)
             self._face("resume")
         else:
@@ -440,7 +587,11 @@ class Talk:
                 if self._told_to_stop(heard, addressed):
                     self._log_heard(device, heard, "stopped NOVA's work", confidence)
                     return self._stop_work(session, heard)
-                return {"ignored": True}  # mid-turn chatter is not a new command
+                # talking over NOVA while it is still putting the sentence together: he has moved on, if it is
+                # plainly for NOVA (its name, or the key). Anything else said meanwhile is chatter.
+                if not (interrupt and heard and (addressed or strip_address(heard, self._names()))):
+                    return {"ignored": True}  # mid-turn chatter is not a new command
+                asyncio.run_coroutine_threadsafe(self._drop_turn(session), self._loop).result(5)
             if not heard:
                 return {"ignored": True}
             names = self._names()
@@ -478,11 +629,15 @@ class Talk:
                 return self._out("", "Yes?", awaiting=True, want_audio=want_audio)
             if session.convo_until and is_closer(command, names):
                 return self._close(session, heard, want_audio)
+            self._cancel_speech(session)
+            session.live = _Live(self.voice) if live else None
             channel = _PageChannel(session, name=f"your {device}", armed_by=ArmedBy.VOICE)
             self._face("thinking", f"your {device}", command)
             asyncio.run_coroutine_threadsafe(self._start(session, command, channel, speak=want_audio is not False),
                                              self._loop).result(5)
             heard = command
+        if live and session.live is not None:
+            return self._out_live(session, heard)
         kind, words = asyncio.run_coroutine_threadsafe(self._next(session), self._loop).result(REPLY_WAIT_S + 5)
         self._converse(session, heard, words)
         return self._out(heard, words, awaiting=kind == "ask", want_audio=want_audio, pre=session.prespeak,
@@ -497,6 +652,12 @@ class Talk:
         said = " ".join(words(command if command is not None else heard))
         return said in WORK_STOP or ((command is not None or addressed) and said in WORK_STOP_NAMED)
 
+    async def _drop_turn(self, session: _Session) -> None:
+        for t in (session.task, session.follow):
+            if t is not None and not t.done():
+                t.cancel()
+        session.task = session.follow = None
+
     def _stop_work(self, session: _Session, heard: str) -> dict[str, Any]:
         def cancel() -> None:
             task = session.task
@@ -509,6 +670,65 @@ class Talk:
 
         self._loop.call_soon_threadsafe(cancel)
         return {"heard": heard, "say": "", "stopped": True, "awaiting": False}
+
+    def _out_live(self, session: _Session, heard: str) -> dict[str, Any]:
+        """The first piece as soon as it exists; the device fetches the rest while Claude writes on."""
+        live = session.live
+        jid = secrets.token_hex(8)
+        with self._guard:
+            now = time.monotonic()
+            for k in [k for k, v in self._speech.items() if now - v["at"] > SPEECH_KEEP_S]:
+                del self._speech[k]
+            while len(self._speech) >= MAX_SPEECH_JOBS:
+                del self._speech[min(self._speech, key=lambda k: self._speech[k]["at"])]
+            self._speech[jid] = live
+        session.speech = jid
+
+        async def follow() -> None:
+            _kind, words = await self._next(session)
+            live.finish(words)
+            if words:
+                self._said.append((time.monotonic(), words))
+            self._converse(session, heard, words)
+
+        async def begin() -> None:
+            if session.follow is not None and not session.follow.done():
+                session.follow.cancel()              # one reader of the turn's events, never two
+            session.follow = asyncio.get_running_loop().create_task(follow())
+
+        asyncio.run_coroutine_threadsafe(begin(), self._loop).result(5)
+        t0 = time.monotonic()
+        first = live.first(REPLY_WAIT_S)
+        out: dict[str, Any] = {"heard": heard, "say": live.texts[0] if live.texts else "", "awaiting": False,
+                               "ms": {"voice": 0, "first": int((time.monotonic() - t0) * 1000)}}
+        if first:
+            out.update(audio=base64.b64encode(first).decode("ascii"), more=jid, live=True)
+        return out
+
+    def playing(self, body: Any) -> dict[str, Any]:
+        """A device says which piece of a reply is being heard right now (part -1: all of it was). The
+        screen shows the words with the voice, not ahead of it (ADR 0051)."""
+        if not isinstance(body, dict) or not isinstance(body.get("id"), str) or not isinstance(body.get("part"), int):
+            raise HubError('body must be {"id": "...", "part": 0, "secs": 1.5}')
+        with self._guard:
+            job = self._speech.get(body["id"])
+        part, secs = body["part"], body.get("secs")
+        texts = list(job["texts"]) if job is not None else []
+        if self.face is None or not texts or not hasattr(self.face, "saying"):
+            return {"ok": True}
+        if part < 0:
+            with self._guard:
+                spoke = next((s for s in self._sessions.values() if s.speech == body["id"]), None)
+            if spoke is not None and spoke.convo_until > 0 and self._open_s() > 0:
+                spoke.replied_at = time.monotonic()                     # he has the whole minute after the voice ends
+                spoke.convo_until = spoke.replied_at + self._open_s()
+                if hasattr(self.face, "conversation"):
+                    self.face.conversation(self._open_s())
+            self.face.said_all(" ".join(texts) if body.get("cut") is not True else None)
+        elif part < len(texts):
+            secs = float(secs) if isinstance(secs, (int, float)) and not isinstance(secs, bool) else 1.0
+            self.face.saying(" ".join(texts[:part]), texts[part], max(0.1, min(secs, 60.0)))
+        return {"ok": True}
 
     # --- conversation mode (ADR 0029) -----------------------------------------
 
@@ -654,7 +874,10 @@ class Talk:
         if dry_run:
             channel.dry_run = session.dry_calls
             channel.dry_key = session.serial
-        if speak and self.voice_ready():
+        if session.live is not None:
+            channel.on_text = lambda so_far: session.live.feed(so_far) if session.live is not None else None
+            channel.on_tool = lambda saying: session.live.pause(saying) if session.live is not None else None
+        elif speak and self.voice_ready():
             session.prespeak = _Prespeak(self.voice)
             channel.on_text = session.prespeak.feed
 
@@ -770,7 +993,7 @@ class Talk:
 
     def _speech_job(self, parts: list[str], pre: _Prespeak | None = None) -> str:
         jid = secrets.token_hex(8)
-        job = {"parts": [None] * len(parts), "cond": threading.Condition(), "at": time.monotonic(), "cancelled": False}
+        job = {"texts": list(parts), "parts": [None] * len(parts), "cond": threading.Condition(), "at": time.monotonic(), "cancelled": False}
         with self._guard:
             now = time.monotonic()
             for k in [k for k, v in self._speech.items() if now - v["at"] > SPEECH_KEEP_S]:
@@ -807,6 +1030,8 @@ class Talk:
         with self._guard:
             job = self._speech.get(body["id"])
         part = body["part"]
+        if isinstance(job, _Live) and part >= 0:
+            return job.get(part, LIVE_WAIT_S)
         if job is None or not 0 <= part < len(job["parts"]):
             raise HubError("no such speech")
         with job["cond"]:

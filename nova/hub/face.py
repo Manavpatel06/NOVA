@@ -44,6 +44,7 @@ class Face:
         self._steps: list[dict[str, Any]] = []
         self._ask: dict[str, str] | None = None
         self._ended = 0.0
+        self._pace: dict[str, Any] | None = None      # the piece of a reply being heard now (ADR 0051)
 
     # --- what it is doing (ADR 0050): steps, the question, and how it ended ------------------
 
@@ -69,13 +70,26 @@ class Face:
             self._ask = ({k: _cap(str(question.get(k) or ""))[:300] for k in ("what", "about", "say")} if question else None)
             self._seq += 1
 
+    def saying(self, past: str, now: str, secs: float) -> None:
+        """This piece is being heard right now, and takes `secs`: the page brings its words in with the voice."""
+        self._set("speaking", said=_cap(f"{past} {now}"), until=self._clock() + secs + 8,
+                  pace={"past": past[-MAX_TEXT:], "now": now, "secs": secs, "at": self._clock()})
+
+    def said_all(self, text: "str | None") -> None:
+        """The voice is done (None: he cut it off, so what was shown stays)."""
+        with self._lock:
+            self._mode, self._pace, self._ended = "idle", None, self._clock()
+            if text is not None:
+                self._said = _cap(text)
+            self._seq += 1
+
     def resume(self) -> None:
         """He answered NOVA's question: back to work, with the steps so far."""
-        self._set("thinking", said="", until=self._clock() + 180, ask=None)
+        self._set("thinking", said="", pace=None, until=self._clock() + 180, ask=None)
 
     def first(self, said: str) -> None:
         """NOVA speaks by itself: nothing he said goes above it."""
-        self._set("speaking", said=_cap(said), heard="", steps=[], ask=None, ended=self._clock(),
+        self._set("speaking", said=_cap(said), pace=None, heard="", steps=[], ask=None, ended=self._clock(),
                   until=self._clock() + max(1.5, len(said) / SAY_RATE))
 
     def finished(self) -> None:
@@ -99,13 +113,13 @@ class Face:
         self._set("listening", source=source, until=self._clock() + 30)
 
     def thinking(self, source: str, heard: str) -> None:
-        self._set("thinking", source=source, heard=_cap(heard), said="", until=self._clock() + 180,
+        self._set("thinking", source=source, heard=_cap(heard), said="", pace=None, until=self._clock() + 180,
                   began=self._clock(), steps=[], ask=None, ended=0.0)
 
     def speaking(self, said: str, seconds: float | None = None) -> None:
         said = _cap(said)
         secs = seconds if seconds is not None else max(1.5, len(said) / SAY_RATE)
-        self._set("speaking", said=said, until=self._clock() + min(secs, 120))
+        self._set("speaking", said=said, pace=None, until=self._clock() + min(secs, 120))
 
     def conversation(self, seconds: float) -> None:
         """A conversation is open for this long: between replies the face
@@ -128,6 +142,9 @@ class Face:
                    "steps": [dict(s) for s in self._steps[-6:]], "more": max(0, len(self._steps) - 6), "ask": self._ask,
                    "secs": int((self._ended or now) - self._began) if self._began else 0,
                    "ago": int(now - self._ended) if self._ended else -1}
+            if self._pace is not None and mode == "speaking":
+                p = self._pace
+                out["pace"] = {"past": p["past"], "now": p["now"], "secs": round(p["secs"], 2), "el": round(max(0.0, now - p["at"]), 2)}
         if self.day is not None:
             try:
                 out["day"] = self.day()

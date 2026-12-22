@@ -362,12 +362,13 @@ def _hub_ears(config, talk) -> None:
 
     def send(pcm16: bytes, addressed: bool = False, interrupt: bool = False) -> dict:
         return talk.hear({"device": "hub", "audio": base64.b64encode(pcm16).decode("ascii"),
-                          "addressed": addressed, "interrupt": interrupt})
+                          "addressed": addressed, "interrupt": interrupt, "live": True})
 
     ears = Ears(send, silence_ms=config.wake.vad_silence_ms, max_ms=config.wake.max_utterance_ms,
                 barge_in=config.hub.barge_in,
                 min_speech_ms=config.wake.min_speech_ms,
-                more=lambda sid, part: talk.more({"id": sid, "part": part}))
+                more=lambda sid, part: talk.more({"id": sid, "part": part}),
+                playing=lambda sid, part, secs, cut: talk.playing({"id": sid, "part": part, "secs": secs, "cut": cut}))
     threading.Thread(target=ears.run, args=(threading.Event(),), name="hub-ears", daemon=True).start()
 
 

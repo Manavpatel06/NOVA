@@ -13,6 +13,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
@@ -23,6 +24,7 @@ from nova.security.tiers import Tier
 _log = get_logger("hub.day")
 
 REFRESH_S = 600.0
+VIEW_S = 5.0
 WARN_MIN = 10
 MAX_SHOWN = 6
 _LINE = re.compile(r'^- "(.*)" \(Starts: (\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?)?)[^,)]*,? ?.*$')
@@ -66,6 +68,9 @@ class Day:
         self._events: list[tuple[datetime, str, bool]] = []
         self._read_at: datetime | None = None
         self._told: set[str] = set()
+        self._view: dict[str, Any] | None = None
+        self._view_at: float | None = None
+        self._view_now: Any = None
 
     # --- the switch -----------------------------------------------------------------
 
@@ -127,6 +132,14 @@ class Day:
     # --- what the screen shows ----------------------------------------------------------------
 
     def view(self) -> dict[str, Any] | None:
+        """What the screen shows, worked out at most every few seconds: the page asks several times a
+        second, and each answer reads the reminders, the list and the tray from disk."""
+        at = time.monotonic()
+        if self._view_at is None or at - self._view_at > VIEW_S or self._view_now is not self._now:
+            self._view, self._view_at, self._view_now = self._look(), at, self._now
+        return self._view
+
+    def _look(self) -> dict[str, Any] | None:
         """{"headline", "sub", "items": [{"at", "min", "title"}]}; None until something could be read."""
         now = self._now()
         today = self._today()

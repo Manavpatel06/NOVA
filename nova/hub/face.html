@@ -10,7 +10,9 @@
 html, body { margin:0; height:100%; background:var(--ink); color:var(--text); overflow:hidden; cursor:none;
   font:18px/1.45 "Ubuntu", "Segoe UI", system-ui, sans-serif; }
 #stage { position:fixed; inset:0; }
-canvas { position:absolute; inset:0; width:100%; height:100%; }
+#sky { position:absolute; inset:0; width:100%; height:100%; }
+#orb { position:absolute; left:0; top:0; transition:opacity .5s; }
+#card .w { opacity:0; } #card .w.on { opacity:1; }
 #top { position:absolute; top:22px; left:32px; right:32px; display:flex; justify-content:space-between; align-items:baseline; color:var(--dim); }
 #clock { font-size:44px; color:var(--text); font-weight:300; letter-spacing:.02em; }
 #date { font-size:18px; margin-left:12px; }
@@ -57,7 +59,7 @@ body.carded #top { justify-content:flex-end; } body.carded #top > div:first-chil
 </head>
 <body>
 <div id="stage">
-  <canvas id="orb"></canvas>
+  <canvas id="sky"></canvas><canvas id="orb"></canvas>
   <div id="top"><div><span id="clock"></span><span id="date"></span></div><div id="name">NOVA</div></div>
   <div id="status">ready</div>
   <div id="talk"><div id="heard"></div><div id="said"></div></div>
@@ -89,72 +91,88 @@ body.carded #top { justify-content:flex-end; } body.carded #top > div:first-chil
   let lastChange = performance.now(), offline = false, pageBuild = null;
   const LABEL = { idle: "ready", listening: "listening", thinking: "thinking", speaking: "speaking" };
 
-  // how each mode looks; the drawing eases between them so changes flow
+  // How each mode looks; the drawing eases between them so changes flow.
   const LOOK = {
-    idle:      { core: 1.00, bright: 0.80, spin: 0.020, shell: 1.00, flare: 0.25, warm: 0.55, cool: 0.45 },
-    listening: { core: 1.12, bright: 1.00, spin: 0.030, shell: 0.90, flare: 0.35, warm: 0.40, cool: 0.80 },
-    thinking:  { core: 0.95, bright: 0.85, spin: 0.110, shell: 1.04, flare: 0.55, warm: 0.85, cool: 0.35 },
-    speaking:  { core: 1.10, bright: 1.15, spin: 0.045, shell: 1.12, flare: 0.90, warm: 0.70, cool: 0.70 },
-    offline:   { core: 0.70, bright: 0.30, spin: 0.008, shell: 0.95, flare: 0.05, warm: 0.30, cool: 0.20 },
+    idle:      { core: 1.00, bright: 0.85, spin: 0.020, shell: 1.00 },
+    listening: { core: 1.12, bright: 1.00, spin: 0.030, shell: 0.94 },
+    thinking:  { core: 0.95, bright: 0.90, spin: 0.120, shell: 1.03 },
+    speaking:  { core: 1.10, bright: 1.10, spin: 0.045, shell: 1.08 },
+    offline:   { core: 0.70, bright: 0.35, spin: 0.008, shell: 0.95 },
   };
   const cur = Object.assign({}, LOOK.idle);
 
-  let W = 0, H = 0, stars = [], fil = [], starLayer = null, twinkle = [];
-  // The hub is an old laptop that also runs NOVA's ears and voice (2026-11-26: a full-speed face
-  // starved speech-to-text, ~8 s a sentence). So: a frame-rate cap, half the filaments, and the
-  // star field drawn once instead of every frame. Plenty for a calm, living background.
-  // Each frame costs the hub's CPU (measured: the cost follows the frame rate, not what's drawn), and
-  // "thinking" is exactly when NOVA's speech-to-text, Claude call and voice need it -- so it's slowest.
-  const FPS = { idle: 10, offline: 4, listening: 20, thinking: 8, speaking: 20 };
-  const STEPS = 5;
-  // drawn at a fraction of the screen's pixels and scaled up by the browser: a soft glow loses nothing
-  const RES = 0.75;
+  // The hub is an old laptop, and the same processor makes NOVA's voice (2026-12-22: "laggy"). So nothing is
+  // built up from thousands of strands per frame any more: the sky is painted once, the nova's shell once as
+  // three layers, and a frame only turns those layers and breathes the core, in a canvas no bigger than the nova.
+  let W = 0, H = 0, base = 0, cx = 0, cy = 0, side = 0, layers = [], coreSprite = null, haze = null;
+  const FPS = { idle: 6, offline: 2, listening: 10, thinking: 8, speaking: 12 };
+  const paint = (w, h) => { const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
   const sprite = (r, g2, b) => {   // a soft glowing dot, drawn once and stamped many times
-    const c = document.createElement("canvas"); c.width = c.height = 64;
-    const x = c.getContext("2d"), grd = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    const c = paint(64, 64), x = c.getContext("2d"), grd = x.createRadialGradient(32, 32, 0, 32, 32, 32);
     grd.addColorStop(0, `rgba(${r},${g2},${b},1)`); grd.addColorStop(0.35, `rgba(${r},${g2},${b},0.35)`);
     grd.addColorStop(1, `rgba(${r},${g2},${b},0)`); x.fillStyle = grd; x.fillRect(0, 0, 64, 64); return c;
   };
   const SPR = { gold: sprite(255, 178, 80), amber: sprite(255, 120, 60), rose: sprite(240, 90, 170),
                 violet: sprite(150, 90, 255), cyan: sprite(90, 220, 255), white: sprite(255, 255, 255) };
-  const WARM = [SPR.gold, SPR.amber, SPR.gold, SPR.rose], COOL = [SPR.violet, SPR.rose, SPR.cyan];
 
-  function build() {
-    const dpr = RES;
+  function build() {               // the sky, once per window size
     W = innerWidth; H = innerHeight;
-    canvas.width = W * dpr; canvas.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    stars = Array.from({ length: Math.round(W * H / 4200) }, () => ({
-      x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.3 + 0.2,
-      a: Math.random() * 0.7 + 0.15, tw: Math.random() * 6.28, c: Math.random() < 0.15 ? "255,210,160" : Math.random() < 0.3 ? "170,200,255" : "255,255,255" }));
-    // the star field, once: a few dozen of them twinkle, the rest are painted into a layer
-    starLayer = document.createElement("canvas");
-    starLayer.width = canvas.width; starLayer.height = canvas.height;
-    const sg = starLayer.getContext("2d"); sg.setTransform(dpr, 0, 0, dpr, 0, 0);
-    for (const s of stars) { sg.fillStyle = `rgba(${s.c},${s.a * 0.8})`; sg.beginPath(); sg.arc(s.x, s.y, s.r, 0, 6.283); sg.fill(); }
-    twinkle = stars.filter((_, i) => i % 9 === 0).slice(0, 40);
-    const n = reduce ? 300 : 650;
-    // colour follows depth in the shell: hot gold inside, rose in the middle, violet at the rim,
-    // with a few blue-white strands where the core lights the inner edge
-    fil = Array.from({ length: n }, () => {
-      const depth = Math.pow(Math.random(), 0.9), rad = 0.98 + depth * 0.78;
-      const pick = Math.random();
-      let spr, warm = true;
-      if (depth < 0.12 && pick < 0.35) { spr = SPR.cyan; warm = false; }
-      else if (depth < 0.45) spr = pick < 0.6 ? SPR.gold : SPR.amber;
-      else if (depth < 0.75) spr = pick < 0.45 ? SPR.amber : (pick < 0.8 ? SPR.rose : SPR.gold);
-      else { spr = pick < 0.6 ? SPR.violet : SPR.rose; warm = false; }
-      return { ang: Math.random() * Math.PI * 2, rad, len: 0.06 + Math.random() * 0.24,
-               ph: Math.random() * 6.28, sp: 0.5 + Math.random(), size: 3 + Math.random() * 7,
-               a: 0.09 + Math.random() * 0.24, warm, spr, curl: (Math.random() - 0.5) * 0.07 };
-    });
+    const sky = document.getElementById("sky"), sg = sky.getContext("2d");
+    sky.width = W; sky.height = H;
+    const back = sg.createRadialGradient(W * 0.5, H * 0.42, 0, W * 0.5, H * 0.42, Math.max(W, H) * 0.8);
+    back.addColorStop(0, "#0b1430"); back.addColorStop(0.5, "#060b1f"); back.addColorStop(1, "#02040c");
+    sg.fillStyle = back; sg.fillRect(0, 0, W, H);
+    for (let i = Math.round(W * H / 4200); i > 0; i--) {
+      const c = Math.random() < 0.15 ? "255,210,160" : Math.random() < 0.3 ? "170,200,255" : "255,255,255";
+      sg.fillStyle = `rgba(${c},${Math.random() * 0.56 + 0.12})`; sg.beginPath();
+      sg.arc(Math.random() * W, Math.random() * H, Math.random() * 1.3 + 0.2, 0, 6.283); sg.fill();
+    }
+    place();
   }
+
+  function place() {               // the nova, once per size: in the middle, or small in the corner
+    base = carded ? H * 0.036 : Math.min(W / 7, H / 6.8);
+    cx = carded ? W * 0.07 + H * 0.05 : W / 2; cy = carded ? H * 0.082 : H * 0.10 + base * 2.15;
+    side = Math.ceil(base * 6.2);
+    canvas.width = canvas.height = side; canvas.style.width = canvas.style.height = side + "px";
+    canvas.style.left = (cx - side / 2) + "px"; canvas.style.top = (cy - side / 2) + "px";
+    const mid = side / 2, strands = (carded ? 300 : 900) / 3;
+    layers = [0, 1, 2].map(() => {
+      const c = paint(side, side), x = c.getContext("2d"); x.globalCompositeOperation = "lighter";
+      for (let k = 0; k < strands; k++) {
+        // colour follows depth: hot gold inside, rose in the middle, violet at the rim
+        const depth = Math.pow(Math.random(), 0.9), pick = Math.random();
+        const spr = depth < 0.12 && pick < 0.35 ? SPR.cyan : depth < 0.45 ? (pick < 0.6 ? SPR.gold : SPR.amber)
+          : depth < 0.75 ? (pick < 0.45 ? SPR.amber : pick < 0.8 ? SPR.rose : SPR.gold) : (pick < 0.6 ? SPR.violet : SPR.rose);
+        const ang = Math.random() * 6.283, r1 = base * (0.98 + depth * 0.78), len = base * (0.06 + Math.random() * 0.24) * 0.95;
+        const size = (3 + Math.random() * 7) * base / 120, curl = (Math.random() - 0.5) * 0.07;
+        x.globalAlpha = 0.09 + Math.random() * 0.26;
+        for (let i = 0; i <= 5; i++) {
+          const rr = r1 + len * i / 5, aa = ang + i * curl, sz = Math.max(0.8, size * (1 - i / 8));
+          x.drawImage(spr, mid + Math.cos(aa) * rr - sz, mid + Math.sin(aa) * rr - sz, sz * 2, sz * 2);
+        }
+      }
+      return { c, at: Math.random() * 6.283 };
+    });
+    const hc = paint(side, side), hx = hc.getContext("2d"), h1 = hx.createRadialGradient(mid, mid, base * 0.5, mid, mid, mid);
+    h1.addColorStop(0, "rgba(120,70,200,.11)"); h1.addColorStop(0.55, "rgba(255,140,70,.045)"); h1.addColorStop(1, "rgba(0,0,0,0)");
+    hx.fillStyle = h1; hx.fillRect(0, 0, side, side); haze = hc;
+    const cr = base * 0.55, cs = Math.ceil(cr * 5.4); coreSprite = paint(cs, cs);
+    const kx = coreSprite.getContext("2d"), m = cs / 2, glow = kx.createRadialGradient(m, m, 0, m, m, cr * 2.6);
+    glow.addColorStop(0, "rgba(170,240,255,.8)"); glow.addColorStop(0.4, "rgba(60,190,255,.34)"); glow.addColorStop(1, "rgba(40,110,255,0)");
+    kx.fillStyle = glow; kx.fillRect(0, 0, cs, cs);
+    const heart = kx.createRadialGradient(m, m, 0, m, m, cr);
+    heart.addColorStop(0, "#fff"); heart.addColorStop(0.55, "rgba(220,251,255,.95)"); heart.addColorStop(1, "rgba(110,215,255,0)");
+    kx.fillStyle = heart; kx.beginPath(); kx.arc(m, m, cr, 0, 6.283); kx.fill();
+  }
+  let carded = false;              // is there a card to read beside a small nova?
   addEventListener("resize", build); build();
 
   // speech-like loudness from a few sines, so speaking looks like a voice and not a metronome
   const voice = t => 0.5 + 0.22 * Math.sin(t * 11.3) + 0.16 * Math.sin(t * 17.9 + 1.3) + 0.12 * Math.sin(t * 5.1 + 0.4);
 
-  let last = performance.now(), turn = 0, slow = 0;
-  let carded = false, small = 0, cardKey = "";      // is there a card, how far the nova has moved to the corner, what the card shows
+  let last = performance.now(), turn = 0;
+  let cardKey = "";                // what the card shows now
   const cardEl = document.getElementById("card"), smallEl = document.getElementById("small");
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
@@ -163,6 +181,17 @@ body.carded #top { justify-content:flex-end; } body.carded #top > div:first-chil
   }
   function stepList(steps) {
     const ul = el("ul", "steps"); for (const s of steps) ul.append(el("li", s.s, s.t)); return ul;
+  }
+  // The words come in with the voice (2026-12-22): the hub says which piece is being heard and how long it lasts.
+  let words = [], wordTimer = 0;
+  function pacedText(p, box) {
+    clearInterval(wordTimer);
+    const past = p.past ? p.past + " " : "", bits = p.now.split(/(?<=\s)/), total = Math.max(1, p.now.length);
+    if (past) box.append(past);
+    let chars = 0; const began = performance.now() - p.el * 1000;
+    words = bits.map(b => { const e = el("span", "w", b); const at = began + p.secs * 1000 * 0.94 * chars / total; chars += b.length; box.append(e); return { e, at }; });
+    const show = () => { const n = performance.now(); while (words.length && words[0].at <= n) words.shift().e.classList.add("on"); if (!words.length) clearInterval(wordTimer); };
+    show(); if (words.length) wordTimer = setInterval(show, 90);
   }
   const size = t => "big" + (t.length > 190 ? " long" : t.length > 70 ? " mid" : "");
   function foot(a, say, b) {
@@ -177,8 +206,9 @@ body.carded #top { justify-content:flex-end; } body.carded #top > div:first-chil
     else if (s.said && (s.mode === "speaking" || fresh)) kind = "said";
     else if (working || s.focus) kind = "";
     else if (s.day) kind = "day";
-    carded = !!kind; document.body.classList.toggle("carded", carded); cardEl.classList.toggle("on", carded);
-    const key = JSON.stringify([kind, s.ask, steps, s.said, s.heard, s.day, kind === "work" ? s.secs : 0, kind === "day" ? new Date().getMinutes() : 0, s.more]);
+    if (carded !== !!kind) { carded = !!kind; place(); }
+    document.body.classList.toggle("carded", carded); cardEl.classList.toggle("on", carded);
+    const key = JSON.stringify([kind, s.ask, steps, s.pace ? s.pace.past + "|" + s.pace.now : s.said, s.heard, s.day, kind === "work" ? s.secs : 0, kind === "day" ? new Date().getMinutes() : 0, s.more]);
     smallEl.textContent = { ask: "Your call", work: s.source ? "Working" : "Working", said: "NOVA", day: s.mode === "listening" ? "Listening" : "Ready" }[kind] || "";
     if (key === cardKey) return;
     cardKey = key; cardEl.replaceChildren(); if (!kind) return;
@@ -194,7 +224,8 @@ body.carded #top { justify-content:flex-end; } body.carded #top > div:first-chil
       cardEl.append(foot(s.secs + " seconds" + (s.more ? ", " + s.more + " earlier steps" : ""), "stop", " to stop it"));
     } else if (kind === "said") {
       if (s.heard) cardEl.append(el("div", "was", "\u201c" + s.heard + "\u201d"));
-      cardEl.append(el("div", size(s.said), s.said));
+      if (s.pace) { const box = el("div", size(s.pace.past + s.pace.now)); cardEl.append(box); pacedText(s.pace, box); }
+      else cardEl.append(el("div", size(s.said), s.said));
       if (steps.length) cardEl.append(stepList(steps.slice(-3)));
     } else {
       cardEl.append(el("div", size(s.day.headline), s.day.headline));
@@ -212,90 +243,35 @@ body.carded #top { justify-content:flex-end; } body.carded #top > div:first-chil
     }
   }
   function draw(now) {
-    const want = FPS[offline ? "offline" : state.mode] || FPS.idle;
-    if (now - last < 1000 / want - 2) { requestAnimationFrame(draw); return; }   // frame-rate cap
-    const dt = Math.min(0.12, (now - last) / 1000); last = now;
-    // a slow machine gets fewer filaments rather than a stuttering nova
-    slow = dt > 1.6 / want ? slow + 1 : Math.max(0, slow - 1);
-    if (slow > 40 && fil.length > 200) { fil.length = Math.floor(fil.length * 0.75); slow = 0; }
-    const t = now / 1000, mode = offline ? "offline" : state.mode, aim = LOOK[mode] || LOOK.idle;
-    for (const k in cur) cur[k] += (aim[k] - cur[k]) * Math.min(1, dt * 2.5);   // ease toward the new look
+    const mode = offline ? "offline" : state.mode, want = FPS[mode] || FPS.idle;
+    setTimeout(() => requestAnimationFrame(draw), 1000 / want);       // asleep between frames, not spinning
+    const dt = Math.min(0.25, (now - last) / 1000); last = now;
+    const t = now / 1000, aim = LOOK[mode] || LOOK.idle;
+    for (const k in cur) cur[k] += (aim[k] - cur[k]) * Math.min(1, dt * 2.5);
     turn += cur.spin * dt * (reduce ? 0.3 : 1);
-
-    small += ((carded ? 1 : 0) - small) * Math.min(1, dt * 3.5);      // into the corner when there is something to read
-    if (Math.abs(small - (carded ? 1 : 0)) < 0.004) small = carded ? 1 : 0;
-    const bigBase = Math.min(W / 7, H / 6.8), base = bigBase + (H * 0.036 - bigBase) * small;
-    const bx = W / 2 + Math.sin(t / 47) * W * 0.02, by = H * 0.10 + bigBase * 2.15 + Math.cos(t / 59) * H * 0.01;
-    const cx = bx + (W * 0.07 + H * 0.05 - bx) * small, cy = by + (H * 0.082 - by) * small;
-    const talk = mode === "speaking" ? voice(t) : 0;
-    const listen = mode === "listening" ? 0.5 + 0.5 * Math.sin(t * 3.2) : 0;
-
-    // space
-    g.globalCompositeOperation = "source-over";
-    const sky = g.createRadialGradient(cx, cy, base * 0.5, cx, cy, Math.max(W, H) * 0.8);
-    sky.addColorStop(0, "#0b1430"); sky.addColorStop(0.5, "#060b1f"); sky.addColorStop(1, "#02040c");
-    g.fillStyle = sky; g.fillRect(0, 0, W, H);
-    if (starLayer) g.drawImage(starLayer, 0, 0, W, H);
-    for (const s of twinkle) {
-      const a = s.a * 0.35 * Math.sin(t * 1.3 + s.tw);
-      if (a > 0) { g.fillStyle = `rgba(${s.c},${a})`; g.beginPath(); g.arc(s.x, s.y, s.r * 1.2, 0, 6.283); g.fill(); }
-    }
-
-    g.globalCompositeOperation = "lighter";
-    // the nebula's haze
-    const haze = g.createRadialGradient(cx, cy, base * 0.6, cx, cy, base * 2.9 * cur.shell);
-    haze.addColorStop(0, `rgba(120,70,200,${0.10 * cur.bright})`);
-    haze.addColorStop(0.55, `rgba(255,140,70,${0.07 * cur.bright * cur.warm})`);
-    haze.addColorStop(1, "rgba(0,0,0,0)");
-    g.fillStyle = haze; g.fillRect(cx - base * 3.2, cy - base * 3.2, base * 6.4, base * 6.4);
-
-    // the shell: filaments swirling round the core
+    const talk = mode === "speaking" ? voice(t) : 0, listen = mode === "listening" ? 0.5 + 0.5 * Math.sin(t * 3.2) : 0, mid = side / 2;
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+    g.clearRect(0, 0, side, side); g.globalCompositeOperation = "lighter";
+    g.drawImage(haze, 0, 0);
     const shellR = base * cur.shell * (1 + 0.06 * talk - 0.05 * listen);
-    for (const f of fil) {
-      const wob = Math.sin(t * 0.6 * f.sp + f.ph) * 0.06 + Math.sin(t * 1.7 * f.sp + f.ph * 2) * 0.03 * cur.flare;
-      const a = f.ang + turn * (1.6 - f.rad * 0.5) + wob;
-      const r1 = shellR * (f.rad + 0.05 * Math.sin(a * 5 + t * 0.8) + (mode === "speaking" ? 0.10 * talk * (f.rad - 0.9) : 0));
-      const r2 = r1 + shellR * f.len * (0.6 + cur.flare);
-      const tint = f.warm ? cur.warm : cur.cool;
-      g.globalAlpha = Math.min(1, f.a * cur.bright * (0.5 + tint));
-      const steps = STEPS;
-      for (let i = 0; i <= steps; i++) {   // a filament is a run of glows curling outward
-        const rr = r1 + (r2 - r1) * i / steps, aa = a + i * f.curl;
-        const sz = f.size * (1 - i / (steps + 3)) * (base / 120);
-        g.drawImage(f.spr, cx + Math.cos(aa) * rr - sz, cy + Math.sin(aa) * rr - sz, sz * 2, sz * 2);
-      }
-    }
-    g.globalAlpha = 1;
-
-    // the core: blue-white, its glow filling the shell
-    const coreR = base * 0.55 * cur.core * (1 + 0.16 * talk + 0.06 * listen + 0.03 * Math.sin(t * 1.4));
-    const corona = g.createRadialGradient(cx, cy, 0, cx, cy, coreR * 2.6);
-    corona.addColorStop(0, `rgba(170,240,255,${0.75 * cur.bright})`);
-    corona.addColorStop(0.4, `rgba(60,190,255,${0.32 * cur.bright})`);
-    corona.addColorStop(1, "rgba(40,110,255,0)");
-    g.fillStyle = corona; g.beginPath(); g.arc(cx, cy, coreR * 2.6, 0, 6.283); g.fill();
-    for (let i = 0; i < 45; i++) {   // the core's surface boils: soft bright cells that drift
-      const a = i * 2.399 + t * 0.15 * (i % 3 - 1), d = coreR * 0.75 * Math.sqrt((i * 0.618) % 1);
-      const sz = coreR * (0.16 + 0.10 * Math.sin(t * 1.9 + i));
-      g.globalAlpha = 0.18 * cur.bright * (1 + talk);
-      g.drawImage(i % 4 ? SPR.white : SPR.cyan, cx + Math.cos(a) * d - sz, cy + Math.sin(a) * d - sz, sz * 2, sz * 2);
-    }
-    g.globalAlpha = 1;
-    const core = g.createRadialGradient(cx, cy, 0, cx, cy, coreR);
-    core.addColorStop(0, "rgba(255,255,255,1)"); core.addColorStop(0.5, `rgba(215,250,255,${0.9 * cur.bright})`);
-    core.addColorStop(1, "rgba(110,215,255,0)");
-    g.fillStyle = core; g.beginPath(); g.arc(cx, cy, coreR, 0, 6.283); g.fill();
-    if (state.focus && small < 0.5) {           // a focus session: a steady ring, red once he has drifted for a minute
+    g.globalAlpha = Math.min(1, cur.bright);
+    layers.forEach((l, i) => {     // three layers at different speeds, breathing out of step: it looks alive and costs three stamps
+      const z = cur.shell * (1 + 0.06 * talk - 0.05 * listen) * (1 + 0.022 * Math.sin(t * (0.7 + i * 0.23) + i * 2.1));
+      g.setTransform(z, 0, 0, z, mid, mid); g.rotate(l.at + turn * (1.5 - i * 0.55)); g.drawImage(l.c, -mid, -mid);
+    });
+    const k = cur.core * (1 + 0.16 * talk + 0.06 * listen + 0.03 * Math.sin(t * 1.4)), cw = coreSprite.width;
+    g.setTransform(k, 0, 0, k, mid, mid); g.drawImage(coreSprite, -cw / 2, -cw / 2);
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
+    if (state.focus && !carded) {  // a focus session: a steady ring, red once he has drifted for a minute
       const frac = Math.max(0.02, Math.min(1, state.focus.left / 3600));
       g.strokeStyle = state.focus.off ? `rgba(255,90,90,${0.55 + 0.25 * Math.sin(t * 3)})` : "rgba(111,216,255,0.45)";
       g.lineWidth = state.focus.off ? 5 : 3;
-      g.beginPath(); g.arc(cx, cy, shellR * 2.3, -1.5708, -1.5708 + 6.283 * frac); g.stroke();
+      g.beginPath(); g.arc(mid, mid, shellR * 2.3, -1.5708, -1.5708 + 6.283 * frac); g.stroke();
     }
-    if (mode === "thinking") {   // a slow bright sweep while it thinks
-      g.strokeStyle = "rgba(255,210,140,0.35)"; g.lineWidth = 3;
-      g.beginPath(); g.arc(cx, cy, shellR * 2.05, t * 2.2, t * 2.2 + 0.9); g.stroke();
+    if (mode === "thinking") {     // a slow bright sweep while it thinks
+      g.strokeStyle = "rgba(255,210,140,0.4)"; g.lineWidth = carded ? 2 : 3;
+      g.beginPath(); g.arc(mid, mid, shellR * 2.05, t * 2.2, t * 2.2 + 0.9); g.stroke();
     }
-    g.globalCompositeOperation = "source-over";
 
     const below = cy + base * 2.0;
     let pushTalk = 0;                    // room the countdown takes under the status line on a narrow screen
@@ -317,7 +293,6 @@ body.carded #top { justify-content:flex-end; } body.carded #top > div:first-chil
     statusEl.style.top = below + "px";
     talkEl.style.top = (below + 34 + pushTalk) + "px";
     talkEl.style.bottom = "44px";
-    requestAnimationFrame(draw);
   }
   requestAnimationFrame(draw);
 
@@ -356,7 +331,7 @@ body.carded #top { justify-content:flex-end; } body.carded #top > div:first-chil
     } catch (e) {
       offline = true; statusEl.textContent = "reconnecting";
     }
-    setTimeout(poll, 300);
+    setTimeout(poll, offline ? 2000 : state.mode === "idle" ? 700 : 250);      // often only while something is going on
   }
   poll();
 })();

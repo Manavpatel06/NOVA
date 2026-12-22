@@ -178,6 +178,8 @@ class _Reply:
         self._pieces: list[bytes] = []
         self._complete = False
         self.dropped = False
+        self.live = False              # still being written while it plays: its end is announced, not counted
+        self.id, self.offset = "", 0   # the hub's name for it, and which of its pieces is ours at 0
         self._cond = threading.Condition()
 
     def add(self, data: bytes) -> None:
@@ -195,11 +197,80 @@ class _Reply:
             self.dropped = True
             self._cond.notify_all()
 
+    def ready(self, i: int) -> bool:
+        with self._cond:
+            return len(self._pieces) > i or self._complete or self.dropped
+
     def get(self, i: int, wait_s: float = 40.0) -> bytes | None:
         """Piece i, waiting for it; None when there is no such piece (or the reply was dropped)."""
         with self._cond:
             self._cond.wait_for(lambda: len(self._pieces) > i or self._complete or self.dropped, timeout=wait_s)
             return self._pieces[i] if len(self._pieces) > i and not self.dropped else None
+
+
+class Speaker:
+    """One reply through one open stream (ADR 0051). Opening and closing the output for every piece put
+    about 0.4 s of nothing between them (measured on his monitor's speakers, 2026-12-22): the voice
+    sounded broken. While the next piece is still being made, quiet is played, so a monitor or a
+    Bluetooth speaker doesn't fall asleep and swallow the next word."""
+
+    BLOCK_S = 0.04
+
+    def __init__(self, open_stream: Callable[[int], Any] | None = None) -> None:
+        self._open = open_stream or self._default
+        self._stream: Any = None
+        self._rate = 0
+
+    @staticmethod
+    def _default(rate: int) -> Any:
+        import sounddevice as sd
+
+        stream = sd.OutputStream(samplerate=rate, channels=1, dtype="float32", latency=0.12)
+        stream.start()
+        return stream
+
+    def _ensure(self, rate: int) -> None:
+        import numpy as np
+
+        if self._stream is None or rate != self._rate:
+            self.close()
+            self._stream, self._rate = self._open(rate), rate
+            self._stream.write(np.zeros((int(rate * 0.08), 1), dtype=np.float32))     # the speaker wakes on this, not on a word
+
+    def play(self, data: bytes, stop: threading.Event) -> bool:
+        """All of a piece (True), or up to where he cut in (False)."""
+        import numpy as np
+
+        frames, rate = from_wav(data)
+        frames = np.asarray(frames, dtype=np.float32).reshape(-1, 1)
+        self._ensure(rate)
+        step = max(1, int(rate * self.BLOCK_S))
+        for at in range(0, len(frames), step):
+            if stop.is_set():
+                self.abort()
+                return False
+            self._stream.write(frames[at: at + step])
+        return True
+
+    def quiet(self) -> None:
+        import numpy as np
+
+        if self._stream is None:
+            time.sleep(self.BLOCK_S)
+        else:
+            self._stream.write(np.zeros((int(self._rate * self.BLOCK_S), 1), dtype=np.float32))
+
+    def abort(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            stream.abort()
+            stream.close()
+
+    def close(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            stream.stop()             # plays out what is still in the buffer
+            stream.close()
 
 
 class Ears:
@@ -216,7 +287,12 @@ class Ears:
         held: Callable[[], bool] | None = None,
         barge_in: bool = True,
         guard: EchoGuard | None = None,
+        playing: Callable[[str, int, float, bool], Any] | None = None,
+        speaker: Callable[[], Speaker] = Speaker,
     ) -> None:
+        self._playing = playing       # told which piece is being heard, so the hub's screen can keep pace
+        self._tell: "queue.Queue[tuple]" = queue.Queue()
+        self._speaker = speaker if play is None else None      # tests hand in their own `play`
         self._send = send
         self._held = held          # the talk key (ADR 0036): while down, everything heard is for NOVA
         self._holding = False
@@ -408,16 +484,26 @@ class Ears:
 
     def _fetch(self, reply: _Reply, speech_id: str, first: int, count: int) -> None:
         """Get pieces first..first+count-1 of a reply in the background, as they are made."""
+        reply.id, reply.offset = speech_id, first
         def fetch() -> None:
-            for i in range(first, first + count):
-                if reply.dropped:
-                    break
+            i, tried = first, 0
+            while i < first + count and not reply.dropped:
                 try:
                     got = self._more(speech_id, i)
-                    reply.add(base64.b64decode(got.get("audio") or ""))
+                    tried = 0
                 except Exception as exc:  # noqa: BLE001
+                    tried += 1
+                    if tried < 3:             # one lost request is not the end of the sentence
+                        continue
                     _log.warning("Couldn't get the rest of NOVA's reply (%s)", type(exc).__name__)
                     break
+                if got.get("wait") is True:   # still being written
+                    continue
+                if got.get("audio") or not reply.live:
+                    reply.add(base64.b64decode(got.get("audio") or ""))
+                if reply.live and got.get("last") is True:
+                    break
+                i += 1
             reply.finish()
 
         threading.Thread(target=fetch, name="ears-more", daemon=True).start()
@@ -472,12 +558,38 @@ class Ears:
         reply = _Reply()
         reply.add(base64.b64decode(audio))
         rest = out.get("parts") if isinstance(out.get("parts"), int) else 0
-        if self._more is not None and isinstance(out.get("more"), str) and rest > 0:
+        if self._more is not None and isinstance(out.get("more"), str) and out.get("live") is True:
+            reply.live = True
+            self._fetch(reply, out["more"], 1, 400)
+            reply.offset = 0
+        elif self._more is not None and isinstance(out.get("more"), str) and rest > 0:
             self._fetch(reply, out["more"], 0, min(rest, 50))
+            reply.id = ""          # an older kind of reply: its pieces are numbered differently, so nothing is reported
         else:
             reply.finish()
         self._speak(reply, 0)
         return out
+
+    def _report(self, reply: _Reply, i: int, data: bytes, cut: bool = False) -> None:
+        """Tell the hub what is being heard, without the voice ever waiting for it."""
+        if self._playing is None or not reply.id:
+            return
+        try:
+            secs = len(from_wav(data)[0]) / from_wav(data)[1] if data else 0.0
+        except Exception:  # noqa: BLE001
+            secs = 0.0
+        self._tell.put((reply.id, i if i < 0 else i + reply.offset, secs, cut))
+        if not getattr(self, "_teller", None):
+            def tell() -> None:
+                while True:
+                    item = self._tell.get()
+                    try:
+                        self._playing(*item)
+                    except Exception:  # noqa: BLE001 -- only the screen's pace
+                        pass
+
+            self._teller = threading.Thread(target=tell, name="ears-tell", daemon=True)
+            self._teller.start()
 
     def _carry_on(self) -> None:
         paused, self._paused = self._paused, None
@@ -492,9 +604,20 @@ class Ears:
             self._guard.begin(time.monotonic())
         self._speaking.set()
         cut = False
+        speaker = self._speaker() if self._speaker is not None else None
+        i = start
         try:
-            i = start
             while not cut:
+                if speaker is not None:
+                    while not reply.ready(i) and not self._stop_play.is_set():
+                        speaker.quiet()
+                    if self._stop_play.is_set() and not reply.ready(i):
+                        cut = True
+                        if self._hush:
+                            reply.drop()
+                        else:
+                            self._paused = (reply, i)
+                        break
                 data = reply.get(i)
                 if data is None:
                     break
@@ -504,7 +627,10 @@ class Ears:
                             self._guard.playing(piece_levels(data), time.monotonic())
                         except Exception:  # noqa: BLE001 -- a piece it can't measure is simply not guarded
                             pass
-                    if self._stoppable:
+                    self._report(reply, i, data)
+                    if speaker is not None:
+                        cut = speaker.play(data, self._stop_play) is False
+                    elif self._stoppable:
                         cut = self._play(data, stop=self._stop_play) is False
                     else:
                         self._play(data)
@@ -518,7 +644,13 @@ class Ears:
         except Exception as exc:  # noqa: BLE001
             _log.warning("Couldn't play NOVA's reply (%s)", type(exc).__name__)
         finally:
+            if speaker is not None:
+                try:
+                    speaker.abort() if cut else speaker.close()
+                except Exception:  # noqa: BLE001 -- the speaker was unplugged
+                    pass
             self._speaking.clear()
+            self._report(reply, -1, b"", cut)
             if not cut:
                 echo = self._guard is None or self._guard.coupling > 0.02
                 self._deaf_until = time.monotonic() + (AFTER_SPEECH_S if echo else AFTER_QUIET_S)

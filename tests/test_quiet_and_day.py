@@ -301,15 +301,24 @@ def test_the_connectors_own_lines_are_read():
 def test_the_headline_and_what_is_waiting(tmp_path):
     lines = [_line("Standup", NOON.replace(hour=9)), _line("Team call", NOON.replace(hour=14)), _line("Tomorrow", NOON + timedelta(days=1))]
     day, clock = _day(tmp_path, lines + lines, NOON, waiting=lambda: 1, tasks=lambda: {"open": 4, "due_today": 2})
-    assert day.view() is None                                              # nothing read yet: the big nova stays
+    assert day._look() is None                                              # nothing read yet: the big nova stays
     day.refresh()
-    v = day.view()
+    v = day._look()
     assert v["headline"] == "Nothing needs you until 2:00." and v["sub"] == "One thing is waiting for you; 2 tasks due."
     assert [i["title"] for i in v["items"]] == ["Standup", "Team call"] and v["items"][1]["min"] == 840      # once, though in two calendars
     clock["t"] = NOON.replace(hour=13, minute=45)
-    assert day.view()["headline"] == "Team call in 15 minutes." or day.view()["headline"] == "Team call in 16 minutes."
+    assert day._look()["headline"] == "Team call in 15 minutes." or day._look()["headline"] == "Team call in 16 minutes."
     clock["t"] = NOON.replace(hour=20)
-    assert day.view()["headline"] == "That's it for today."
+    assert day._look()["headline"] == "That's it for today."
+
+
+def test_the_screen_asking_often_reads_the_day_seldom(tmp_path):
+    read = []
+    day, _ = _day(tmp_path, [_line("Team call", NOON.replace(hour=14))], NOON, waiting=lambda: read.append(1) or 0)
+    day.refresh()
+    for _ in range(20):
+        assert day.view()["headline"] == "Nothing needs you until 2:00."
+    assert len(read) == 1
 
 
 def test_a_heads_up_once_and_not_when_he_turned_it_off(tmp_path):
@@ -334,7 +343,7 @@ def test_a_calendar_that_stops_answering_keeps_what_was_known(tmp_path):
     day._calendar = broken
     clock["t"] = NOON + timedelta(minutes=11)
     day.tick()
-    assert day.view()["headline"] == "Nothing needs you until 2:00." and not day.stale()
+    assert day._look()["headline"] == "Nothing needs you until 2:00." and not day.stale()
 
 
 def test_every_google_account_is_read_through_the_same_skill():

@@ -59,6 +59,7 @@ class HubService:
         "/v1/link/poll": "link_poll",
         "/v1/link/result": "link_result",
         "/v1/link/hear": "link_hear",
+        "/v1/link/playing": "link_playing",
         "/v1/phone/call": "phone_call",
         "/v1/build/start": "build_start",
         "/v1/build/list": "build_list",
@@ -152,6 +153,12 @@ class HubService:
         if self.talk is None:
             raise HubError("NOVA isn't running on the hub (see nova-hub logs)")
         return self.talk.hear(body)
+
+    def link_playing(self, body: Any) -> dict[str, Any]:
+        """Which piece of NOVA's reply a device is playing (ADR 0051)."""
+        if self.talk is None:
+            raise HubError("NOVA isn't running on the hub (see nova-hub logs)")
+        return self.talk.playing(body)
 
     def face_state(self) -> dict[str, Any]:
         """What NOVA's face on the hub's screen shows (ADR 0028)."""
