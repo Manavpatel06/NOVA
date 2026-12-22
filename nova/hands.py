@@ -255,6 +255,7 @@ class Hands:
         self._mine = 0                                 # Windows' clock at NOVA's last key or click
         self._left_at: tuple[int, int] | None = None   # where NOVA left the mouse
         self._typed_in: dict[str, Any] | None = None
+        self._typed_text, self._typed_hwnd = "", 0
 
     # --- is he using it? ---------------------------------------------------------------
 
@@ -348,7 +349,9 @@ class Hands:
         if level == "never":
             return {"ok": False, "never": True, "why": what}
         if level == "ask" and params.get("approved") != what:     # he approves this exact thing, not "a click"
-            return {"ok": False, "ask": what, "app": seen["exe"].removesuffix(".exe")}
+            # the message itself goes with the question: he should hear what he is sending, not a button's name
+            about = self._typed_text if self._typed_in is not None and hwnd == self._typed_hwnd else ""
+            return {"ok": False, "ask": what, "app": seen["exe"].removesuffix(".exe"), "about": about[:300]}
         if item is not None and (level == "ask" or self._clock() - seen["at"] > STALE_S):
             item = self._same(item)
             if item is None:
@@ -365,7 +368,7 @@ class Hands:
                         self._w.press("shift+enter")      # a new line, never "send"
                     if line:
                         self._w.write(line)
-                self._typed_in = item
+                self._typed_in, self._typed_text, self._typed_hwnd = item, text, hwnd
         elif op == "enter":
             self._w.press("enter")
         elif op == "key":

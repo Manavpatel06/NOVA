@@ -63,6 +63,8 @@ def his_own(spec: Any, params: dict[str, Any], said: str) -> bool:
     if rule is None or not (said or "").strip():
         return False
     heard = set(words(said))
+    if rule.cue_needed and not heard & rule.cues:
+        return False
     for param, cues in rule.needs:               # "call me then", "it's urgent": only if he said so
         if str(params.get(param, "")).strip().lower() in ("yes", "true", "1") and not (heard & cues):
             return False

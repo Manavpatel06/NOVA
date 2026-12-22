@@ -38,6 +38,55 @@ class Face:
         self.build = secrets.token_hex(6)
         #: () -> {"left": seconds, "what": str, "off": bool} while a focus session is on (ADR 0043), else None
         self.focus: Any = None
+        #: () -> what the day holds (nova/hub/day.py), or None (ADR 0050)
+        self.day: Any = None
+        self._began = 0.0                      # when the work he asked for started
+        self._steps: list[dict[str, Any]] = []
+        self._ask: dict[str, str] | None = None
+        self._ended = 0.0
+
+    # --- what it is doing (ADR 0050): steps, the question, and how it ended ------------------
+
+    def step(self, text: str) -> None:
+        """A new thing NOVA is doing now; the one before it is finished."""
+        text = _cap(text)[:90]
+        if not text:
+            return
+        with self._lock:
+            if self._steps and self._steps[-1]["s"] == "on":
+                self._steps[-1]["s"] = "ok"
+            self._steps = [*self._steps, {"t": text, "s": "on"}][-40:]
+            self._seq += 1
+
+    def step_done(self, ok: bool = True) -> None:
+        with self._lock:
+            if self._steps and self._steps[-1]["s"] == "on":
+                self._steps[-1]["s"] = "ok" if ok else "no"
+                self._seq += 1
+
+    def asking(self, question: "dict[str, str] | None") -> None:
+        with self._lock:
+            self._ask = ({k: _cap(str(question.get(k) or ""))[:300] for k in ("what", "about", "say")} if question else None)
+            self._seq += 1
+
+    def resume(self) -> None:
+        """He answered NOVA's question: back to work, with the steps so far."""
+        self._set("thinking", said="", until=self._clock() + 180, ask=None)
+
+    def first(self, said: str) -> None:
+        """NOVA speaks by itself: nothing he said goes above it."""
+        self._set("speaking", said=_cap(said), heard="", steps=[], ask=None, ended=self._clock(),
+                  until=self._clock() + max(1.5, len(said) / SAY_RATE))
+
+    def finished(self) -> None:
+        """The turn is over."""
+        with self._lock:
+            self._ask = None
+            self._ended = self._clock()
+            for s in self._steps:
+                if s["s"] == "on":
+                    s["s"] = "ok"
+            self._seq += 1
 
     def _set(self, mode: str, **fields: Any) -> None:
         with self._lock:
@@ -50,7 +99,8 @@ class Face:
         self._set("listening", source=source, until=self._clock() + 30)
 
     def thinking(self, source: str, heard: str) -> None:
-        self._set("thinking", source=source, heard=_cap(heard), until=self._clock() + 180)
+        self._set("thinking", source=source, heard=_cap(heard), said="", until=self._clock() + 180,
+                  began=self._clock(), steps=[], ask=None, ended=0.0)
 
     def speaking(self, said: str, seconds: float | None = None) -> None:
         said = _cap(said)
@@ -74,7 +124,15 @@ class Face:
             if mode == "idle" and now < self._open_until:
                 mode = "listening"
             out = {"mode": mode, "heard": self._heard, "said": self._said, "source": self._source,
-                   "seq": self._seq, "build": self.build}
+                   "seq": self._seq, "build": self.build,
+                   "steps": [dict(s) for s in self._steps[-6:]], "more": max(0, len(self._steps) - 6), "ask": self._ask,
+                   "secs": int((self._ended or now) - self._began) if self._began else 0,
+                   "ago": int(now - self._ended) if self._ended else -1}
+        if self.day is not None:
+            try:
+                out["day"] = self.day()
+            except Exception:  # noqa: BLE001
+                out["day"] = None
         devices = self.devices
         out["laptop"] = bool(devices is not None and devices.online("laptop"))
         if self.focus is not None:

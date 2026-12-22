@@ -246,6 +246,24 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
     if face is not None:
         face.focus = focus.state
 
+    from nova.hub import day as day_mod
+    from nova.hub.reminders import ReminderStore
+
+    def canvas_due() -> list:
+        return [(i.due, i.title, i.all_day) for i in feed.due(2)]
+
+    def warn(text: str) -> None:
+        if notify is not None:
+            notify(text)
+        aloud(text)
+
+    day = day_mod.Day(DATA_DIR / "day.json", calendar=day_mod.calendar_reader(connectors),      # ADR 0050
+                      due=canvas_due if feed.configured() else None,
+                      reminders=ReminderStore(DATA_DIR / "reminders.json").pending,
+                      tasks=task_list.counts, waiting=lambda: len(tray.items()), warn=warn)
+    local.update(day_mod.make_skills(day))
+    local.update(hub_skills.doings_skill(lambda: list(getattr(holder.get("a"), "doings", []))))
+
     def run_loop(name: str, request: str) -> str:
         if "talk" not in holder:
             raise RuntimeError("NOVA isn't ready yet")
@@ -278,6 +296,47 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
         judge = Judge(config, egress, spend=lambda: getattr(assistant, "spend", None))
     talk = Talk(assistant, voice, face, judge)
     holder["talk"] = talk
+    assistant.face = face                 # the screen shows each step (ADR 0050)
+    if face is not None:
+        face.day = day.view
+    talk.day = day
+
+    def notice(said: str) -> None:
+        """After a turn: is there something lasting about him in what he said? In the background."""
+        from nova.hub import learn as learn_mod
+
+        if not learn_mod.worth_asking(said):
+            return
+
+        def run() -> None:
+            from nova.brain.agent import API_URL, API_VERSION
+            from nova.brain.keys import get_api_key
+            from nova.memory.store import default_store
+            from nova.security.redact import redact
+
+            spend = getattr(assistant, "spend", None)
+            key = get_api_key()
+            if key is None or (spend is not None and not spend.allowed()):
+                return
+
+            def ask(system: str, text: str) -> str:
+                reply = egress.post_json(API_URL, {"model": config.brain.model, "max_tokens": 120, "system": system,
+                                                   "messages": [{"role": "user", "content": redact(
+                                                       text, redact_terms=tuple(config.security.redact_terms))}]},
+                                         headers={"x-api-key": key, "anthropic-version": API_VERSION}, timeout=20.0)
+                if spend is not None:
+                    spend.record(config.brain.model, reply.get("usage"))
+                return " ".join(b.get("text", "") for b in reply.get("content") or [] if b.get("type") == "text")
+
+            try:
+                if learn_mod.learn(said, ask=ask, store=default_store()):
+                    _log.info("kept something he said")          # never what
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("couldn't look for something to remember (%s)", type(exc).__name__)
+
+        threading.Thread(target=run, name="learn", daemon=True).start()
+
+    assistant.on_turn = notice
     talk.loops = loops
     talk.tray = tray
     talk.devices = devices
@@ -459,6 +518,18 @@ def serve(config) -> int:
                 watch.tick()
             except Exception as exc:  # noqa: BLE001
                 _log.error("watch tick failed (%s)", type(exc).__name__)
+
+    def dayer() -> None:     # the day on the screen, and a word before things on the calendar (ADR 0050)
+        day = getattr(talk, "day", None)
+        time.sleep(20)       # the connectors are still starting
+        while day is not None:
+            try:
+                day.tick()
+            except Exception as exc:  # noqa: BLE001
+                _log.error("day tick failed (%s)", type(exc).__name__)
+            time.sleep(60)
+
+    threading.Thread(target=dayer, name="day", daemon=True).start()
 
     def looper() -> None:    # its own thread: a loop's turn can take a minute and must not hold up the warnings
         loops = getattr(talk, "loops", None)

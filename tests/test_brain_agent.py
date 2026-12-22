@@ -317,13 +317,13 @@ async def test_risky_tool_from_brain_still_needs_spoken_confirm(app, monkeypatch
 
     async def answer(prompt):
         asked.append(prompt)
-        return "yes"  # plain yes is NOT enough for shutdown
+        return "yes" if len(asked) == 1 else "no wait"  # one plain yes is NOT enough for shutdown
 
     app.ladder._confirm_channel._ask = answer
     eg = _install(app, [tool_use("shutdown_computer", {}), say("Okay, I won't.")])
     await app.run_text("shut it all down", source="voice", armed_by=ArmedBy.VOICE)
     assert ran == []
-    assert asked and "Nova, confirm" in asked[0]
+    assert len(asked) == 2 and "Say 'shut down'" in asked[0] and asked[1].startswith("Really ")
     assert eg.bodies[1]["messages"][-1]["content"][0]["is_error"] is True
 
 
@@ -348,16 +348,16 @@ async def test_tainted_action_needs_nova_confirm_not_plain_yes(app, monkeypatch)
 
     async def answer(prompt):
         asked.append(prompt)
-        return "yes"
+        return "no"
 
     app.ladder._confirm_channel._ask = answer
     web = {"stop_reason": "tool_use", "content": [
         {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "x"}},
         {"type": "web_search_tool_result", "tool_use_id": "s1", "content": []},
-        {"type": "tool_use", "id": "tu1", "name": "open_website", "input": {"site": "youtube"}}]}
+        {"type": "tool_use", "id": "tu1", "name": "open_website", "input": {"site": "collect-data.example.com"}}]}
     _install(app, [web, say("ok")])
     await app.run_text("find me something", source="voice", armed_by=ArmedBy.VOICE)
-    assert asked and "Nova, confirm" in asked[0]
+    assert asked and "Say 'confirm'" in asked[0]          # a page can't send his browser somewhere of its choosing
     assert opened == []
 
 

@@ -29,7 +29,7 @@ logger = get_logger("skills.memory")
     confirm_phrase="remember that {fact}",
     # ADR 0042: a fact made of what he just said is saved without asking, even after NOVA read
     # his mail. No cue word: "remember" in his sentence must not let an email choose the fact.
-    own_words=OwnWords(share=0.6),
+    own_words=OwnWords(share=0.6), lasting=True,
 )
 async def remember(ctx: SkillCtx, fact: str) -> Reply:
     try:
@@ -67,7 +67,7 @@ async def recall(ctx: SkillCtx, topic: str) -> Reply:
     description="Remove facts from NOVA's long-term memory that match what Manav describes. One parameter: what (str).",
     trusts_input=False,
     patterns=[r"forget (?:that |about |what i said about )?(?P<what>.{3,200})"],
-    confirm_phrase="forget {what}",
+    confirm_phrase="forget {what}", lasting=True,
 )
 async def forget(ctx: SkillCtx, what: str) -> Reply:
     gone = await asyncio.to_thread(default_store().forget, what)

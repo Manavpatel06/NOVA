@@ -26,6 +26,31 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
 #count { position:absolute; display:none; color:var(--text); transform:translateY(-50%); white-space:nowrap; text-shadow:0 2px 14px rgba(0,0,0,.8); }
 #count .time { font-size:clamp(40px, 9vh, 88px); font-weight:200; letter-spacing:.02em; font-variant-numeric:tabular-nums; line-height:1; }
 #count .what { margin-top:10px; color:var(--teal); font-size:15px; letter-spacing:.18em; text-transform:uppercase; }
+/* the card beside the small nova: your day, what it is doing, what it needs (ADR 0050) */
+#card { position:absolute; inset:0; padding:21vh 7vw 9vh; display:none; flex-direction:column; opacity:1; }
+#card.on { display:flex; }
+#small { position:absolute; top:calc(8.2vh - .7em); left:calc(7vw + 13vh); font-size:clamp(17px,2.6vh,26px); color:var(--dim); display:none; }
+#card .was { color:var(--dim); font-size:clamp(17px,2.7vh,28px); margin-bottom:1.6vh; }
+#card .big { font-size:clamp(28px,7.2vh,76px); line-height:1.14; font-weight:300; max-width:26em; overflow-wrap:anywhere; }
+#card .big.mid { font-size:clamp(23px,4.9vh,52px); line-height:1.25; }
+#card .big.long { font-size:clamp(19px,3.5vh,36px); line-height:1.38; }
+#card .sub { color:var(--dim); font-size:clamp(17px,3vh,32px); margin-top:1.8vh; }
+#card .msg { align-self:flex-start; max-width:80%; margin-top:3vh; padding:2vh 3vh; border-radius:3.4vh 3.4vh 3.4vh .9vh; background:#1d6fd0; color:#fff; font-size:clamp(20px,3.9vh,42px); line-height:1.35; }
+#card .say { margin-top:3vh; font-size:clamp(20px,3.6vh,38px); } #card b { color:var(--star); font-weight:500; }
+#card .steps { list-style:none; margin:3.2vh 0 0; padding:0; font-size:clamp(18px,3.4vh,36px); }
+#card .steps li { display:flex; align-items:center; gap:1.9vh; margin-bottom:1.5vh; color:var(--dim); }
+#card .steps li::before { content:""; flex:none; width:2.4vh; height:2.4vh; border-radius:50%; background:var(--teal); }
+#card .steps li.on { color:var(--text); } #card .steps li.on::before { background:var(--star); }
+#card .steps li.no::before { background:#FF8A9A; }
+#card .foot { margin-top:auto; display:flex; justify-content:space-between; gap:3vw; color:var(--dim); font-size:clamp(15px,2.5vh,26px); }
+#card .line { position:relative; margin:auto 1vw 0; height:14vh; border-top:4px solid #35457e; }
+#card .line i { position:absolute; top:-1.35vh; width:2.4vh; height:2.4vh; border-radius:50%; background:var(--teal); transform:translateX(-50%); }
+#card .line i.now { background:var(--star); width:3vh; height:3vh; top:-1.7vh; }
+#card .line span { position:absolute; top:3vh; transform:translateX(-50%); text-align:center; width:15vw; color:var(--dim); font-size:clamp(14px,2.4vh,25px); line-height:1.3; }
+#card .line em { display:block; font-style:normal; font-weight:500; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+body.carded #status, body.carded #talk, body.carded #name { display:none; }
+body.carded #small { display:block; }
+body.carded #top { justify-content:flex-end; } body.carded #top > div:first-child { text-align:right; }
 .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
 .dot.on { background:var(--teal); }
 </style>
@@ -36,6 +61,8 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
   <div id="top"><div><span id="clock"></span><span id="date"></span></div><div id="name">NOVA</div></div>
   <div id="status">ready</div>
   <div id="talk"><div id="heard"></div><div id="said"></div></div>
+  <div id="small"></div>
+  <div id="card"></div>
   <div id="devices"><span class="dot" id="laptopdot"></span>laptop</div>
   <div id="focus"></div>
   <div id="count"><div class="time"></div><div class="what"></div></div>
@@ -127,6 +154,63 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
   const voice = t => 0.5 + 0.22 * Math.sin(t * 11.3) + 0.16 * Math.sin(t * 17.9 + 1.3) + 0.12 * Math.sin(t * 5.1 + 0.4);
 
   let last = performance.now(), turn = 0, slow = 0;
+  let carded = false, small = 0, cardKey = "";      // is there a card, how far the nova has moved to the corner, what the card shows
+  const cardEl = document.getElementById("card"), smallEl = document.getElementById("small");
+
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  function sayLine(before, say, after) {
+    const p = el("div", "say"); p.append(before, el("b", "", "\u201c" + say + "\u201d"), after); return p;
+  }
+  function stepList(steps) {
+    const ul = el("ul", "steps"); for (const s of steps) ul.append(el("li", s.s, s.t)); return ul;
+  }
+  const size = t => "big" + (t.length > 190 ? " long" : t.length > 70 ? " mid" : "");
+  function foot(a, say, b) {
+    const f = el("div", "foot"), r = el("span"); f.append(el("span", "", a)); if (say) r.append("Say ", el("b", "", "\u201c" + say + "\u201d"), b); f.append(r); return f;
+  }
+  // everything here is set as text, never as markup: titles and messages come from outside
+  function renderCard(s) {
+    const steps = s.steps || [], working = s.mode === "thinking", fresh = s.said && s.ago >= 0 && s.ago < 25;
+    let kind = "";
+    if (s.ask) kind = "ask";
+    else if (working && (steps.length || s.secs >= 2)) kind = "work";
+    else if (s.said && (s.mode === "speaking" || fresh)) kind = "said";
+    else if (working || s.focus) kind = "";
+    else if (s.day) kind = "day";
+    carded = !!kind; document.body.classList.toggle("carded", carded); cardEl.classList.toggle("on", carded);
+    const key = JSON.stringify([kind, s.ask, steps, s.said, s.heard, s.day, kind === "work" ? s.secs : 0, kind === "day" ? new Date().getMinutes() : 0, s.more]);
+    smallEl.textContent = { ask: "Your call", work: s.source ? "Working" : "Working", said: "NOVA", day: s.mode === "listening" ? "Listening" : "Ready" }[kind] || "";
+    if (key === cardKey) return;
+    cardKey = key; cardEl.replaceChildren(); if (!kind) return;
+    if (kind === "ask") {
+      const verb = s.ask.say.replace(/ it$/, "");
+      cardEl.append(el("div", "big", s.ask.about ? verb.charAt(0).toUpperCase() + verb.slice(1) + " this?" : "Should I " + s.ask.what + "?"));
+      if (s.ask.about) cardEl.append(el("div", "msg", s.ask.about));
+      cardEl.append(sayLine("Say ", s.ask.say, s.ask.about ? ", or tell me what to change." : ", or no."));
+      cardEl.append(foot("Nothing has been done yet", "", ""));
+    } else if (kind === "work") {
+      cardEl.append(el("div", size(s.heard), s.heard.charAt(0).toUpperCase() + s.heard.slice(1)));
+      cardEl.append(stepList(steps.length ? steps : [{ t: "Thinking about it", s: "on" }]));
+      cardEl.append(foot(s.secs + " seconds" + (s.more ? ", " + s.more + " earlier steps" : ""), "stop", " to stop it"));
+    } else if (kind === "said") {
+      if (s.heard) cardEl.append(el("div", "was", "\u201c" + s.heard + "\u201d"));
+      cardEl.append(el("div", size(s.said), s.said));
+      if (steps.length) cardEl.append(stepList(steps.slice(-3)));
+    } else {
+      cardEl.append(el("div", size(s.day.headline), s.day.headline));
+      if (s.day.sub) cardEl.append(el("div", "sub", s.day.sub));
+      const now = new Date(), nowMin = now.getHours() * 60 + now.getMinutes(), items = s.day.items.slice();
+      if (items.length) {
+        const all = [...items.map(i => ({ ...i })), { now: true, min: nowMin, title: "Now", at: clockEl.textContent.replace(/ [AP]M/i, "") }].sort((a, b) => a.min - b.min);
+        const line = el("div", "line"), n = all.length;
+        all.forEach((i, k) => {          // evenly spaced and in order: readable from across the room beats to scale
+          const x = n === 1 ? 50 : 7 + 86 * k / (n - 1), d = el("i", i.now ? "now" : ""), l = el("span");
+          d.style.left = l.style.left = x + "%"; l.append(el("em", "", i.title), i.at); line.append(d, l);
+        });
+        cardEl.append(line);
+      }
+    }
+  }
   function draw(now) {
     const want = FPS[offline ? "offline" : state.mode] || FPS.idle;
     if (now - last < 1000 / want - 2) { requestAnimationFrame(draw); return; }   // frame-rate cap
@@ -138,8 +222,11 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
     for (const k in cur) cur[k] += (aim[k] - cur[k]) * Math.min(1, dt * 2.5);   // ease toward the new look
     turn += cur.spin * dt * (reduce ? 0.3 : 1);
 
-    const base = Math.min(W / 7, H / 6.8);
-    const cx = W / 2 + Math.sin(t / 47) * W * 0.02, cy = H * 0.10 + base * 2.15 + Math.cos(t / 59) * H * 0.01;
+    small += ((carded ? 1 : 0) - small) * Math.min(1, dt * 3.5);      // into the corner when there is something to read
+    if (Math.abs(small - (carded ? 1 : 0)) < 0.004) small = carded ? 1 : 0;
+    const bigBase = Math.min(W / 7, H / 6.8), base = bigBase + (H * 0.036 - bigBase) * small;
+    const bx = W / 2 + Math.sin(t / 47) * W * 0.02, by = H * 0.10 + bigBase * 2.15 + Math.cos(t / 59) * H * 0.01;
+    const cx = bx + (W * 0.07 + H * 0.05 - bx) * small, cy = by + (H * 0.082 - by) * small;
     const talk = mode === "speaking" ? voice(t) : 0;
     const listen = mode === "listening" ? 0.5 + 0.5 * Math.sin(t * 3.2) : 0;
 
@@ -198,7 +285,7 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
     core.addColorStop(0, "rgba(255,255,255,1)"); core.addColorStop(0.5, `rgba(215,250,255,${0.9 * cur.bright})`);
     core.addColorStop(1, "rgba(110,215,255,0)");
     g.fillStyle = core; g.beginPath(); g.arc(cx, cy, coreR, 0, 6.283); g.fill();
-    if (state.focus) {           // a focus session: a steady ring, red once he has drifted for a minute
+    if (state.focus && small < 0.5) {           // a focus session: a steady ring, red once he has drifted for a minute
       const frac = Math.max(0.02, Math.min(1, state.focus.left / 3600));
       g.strokeStyle = state.focus.off ? `rgba(255,90,90,${0.55 + 0.25 * Math.sin(t * 3)})` : "rgba(111,216,255,0.45)";
       g.lineWidth = state.focus.off ? 5 : 3;
@@ -212,6 +299,7 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
 
     const below = cy + base * 2.0;
     let pushTalk = 0;                    // room the countdown takes under the status line on a narrow screen
+    countEl.style.visibility = carded ? "hidden" : "visible";
     if (state.focus && focusEnd) {       // the countdown ticks every second between the hub's updates
       const left = Math.max(0, Math.ceil((focusEnd - now) / 1000));
       if (left !== shownLeft) { shownLeft = left; countTime.textContent = clockText(left); }
@@ -253,6 +341,7 @@ canvas { position:absolute; inset:0; width:100%; height:100%; }
       statusEl.textContent = LABEL[s.mode] + (s.mode !== "idle" && s.source ? " · " + s.source : "");
       heardEl.textContent = s.heard ? "“" + s.heard + "”" : "";
       saidEl.textContent = s.said || "";
+      renderCard(s);
       const quiet = s.mode === "idle" && performance.now() - lastChange > 180000;
       heardEl.style.opacity = saidEl.style.opacity = quiet ? 0 : 1;
       dot.classList.toggle("on", !!s.laptop);

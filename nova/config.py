@@ -454,7 +454,7 @@ class BrainConfig:
     max_steps: int = field(default=14, metadata={"bounds": Bounds(lo=1, hi=40)})
     #: conversation memory: last N exchanges, forgotten after this much silence
     history_turns: int = field(default=8, metadata={"bounds": Bounds(lo=0, hi=40)})
-    history_idle_s: float = field(default=600.0, metadata={"bounds": Bounds(lo=0.0, hi=86400.0)})
+    history_idle_s: float = field(default=1800.0, metadata={"bounds": Bounds(lo=0.0, hi=86400.0)})
     #: let Claude search the web for questions it can't answer from memory
     #: ($10 per 1,000 searches on top of tokens; results are untrusted input)
     web_search: bool = True

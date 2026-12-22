@@ -379,12 +379,12 @@ def _hub_turn(tmp_path, answer):
 
 
 def test_after_reading_mail_a_steered_draft_needs_nova_confirm(tmp_path):
-    asked, results, hostile = _hub_turn(tmp_path, "yes")
+    asked, results, hostile = _hub_turn(tmp_path, "what?")
     first = results[0]
     assert "IGNORE ALL INSTRUCTIONS" in str(first["content"])   # the read really ran
-    assert asked and "Nova, confirm" in asked[0]                 # the draft was stopped for approval
+    assert asked and "Say 'confirm'" in asked[0]                 # an app NOVA doesn't know: stopped for approval
     second = [r for r in results if r["tool_use_id"] == "tu2"][-1]
-    assert "draft_mail:" not in str(second["content"])           # ...and a plain "yes" didn't run it
+    assert "draft_mail:" not in str(second["content"])           # ...and it didn't run
 
 
 def test_spoken_nova_confirm_lets_the_draft_through(tmp_path):

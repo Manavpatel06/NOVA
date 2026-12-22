@@ -302,7 +302,7 @@ class LoopChannel:
 
 
 def make_skills(loops: Loops) -> dict[str, Any]:
-    from nova.skills.registry import Reply, SkillSpec
+    from nova.skills.registry import OwnWords, Reply, SkillSpec
 
     async def briefing(ctx, name: str = ""):
         name = " ".join((name or BRIEFING).lower().split())
@@ -352,7 +352,8 @@ def make_skills(loops: Loops) -> dict[str, Any]:
                         "daily, weekdays, weekends or mon,wed,fri). Ready-made, needing only the name: 'evening wrap' "
                         "(9 pm daily: done, left, tomorrow) and 'weekly review' (Sunday 6 pm). Loops only look things "
                         "up; they never send or change.",
-            trusts_input=False, handler=add_loop, confirm_phrase="schedule {name} at {time}"),
+            trusts_input=False, handler=add_loop, confirm_phrase="schedule {name} at {time}", lasting=True,
+            own_words=OwnWords(cues=frozenset({"every", "daily", "weekdays", "briefing", "schedule", "wrap", "review", "loop"}))),
         "list_loops": SkillSpec(
             name="list_loops", tier=Tier.READ, examples=("what do you do by yourself", "what's scheduled"),
             description="The things NOVA prepares by itself on a schedule.", trusts_input=False, handler=list_loops),

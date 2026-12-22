@@ -209,3 +209,23 @@ def make(*, connectors: Any = None, devices: Any = None, spend: Callable[[], Any
             description="Restart NOVA's own service on the hub (comes back in ~20 s). Not the laptop.",
             trusts_input=False, handler=restart_nova, confirm_phrase="restart NOVA on the hub"),
     }
+
+
+def doings_skill(doings: Callable[[], list[tuple[float, str, bool]]]) -> dict[str, Any]:
+    """"What did you do?" -- the last things NOVA did for him, from memory (ADR 0050)."""
+    import time as _time
+
+    from nova.skills.registry import Reply, SkillSpec
+
+    async def what_did_you_do(ctx):
+        rows = [r for r in doings() if _time.time() - r[0] < 86400][-12:]
+        if not rows:
+            return Reply(text="Nothing in the last day, apart from talking.")
+        lines = [f"{_time.strftime('%I:%M %p', _time.localtime(at)).lstrip('0')}: {what[:1].lower() + what[1:]}" + ("" if ok else " (that didn't work)")
+                 for at, what, ok in rows]
+        return Reply(text="Lately: " + "; ".join(lines) + ".")
+
+    return {"what_did_you_do": SkillSpec(
+        name="what_did_you_do", tier=Tier.READ, examples=("what did you do", "what have you done today", "what did you just change"),
+        description="What NOVA itself did for him in the last day (actions, not conversation). No parameters.",
+        trusts_input=False, handler=what_did_you_do)}

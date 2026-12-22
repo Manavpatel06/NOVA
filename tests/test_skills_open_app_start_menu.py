@@ -124,6 +124,13 @@ def test_open_verbs_still_route_after_the_backtracking_fix(router, text, app):
     assert m.params == {"app": app}
 
 
+def _asking(name):
+    """The skill as if it still asked after outside text: what is asked must be what runs, whichever skill it is."""
+    import dataclasses
+
+    return dataclasses.replace(nova.skills.registry.get_skill(name), lasting=True)
+
+
 async def test_confirm_prompt_names_the_start_menu_app_that_will_launch(monkeypatch, tmp_path):
     """Security review 2026-10-15: a Claude-proposed open_app (CONFIRM floor)
     for an app off the allowlist asked "open 'spotify' (would be refused...)"
@@ -148,7 +155,7 @@ async def test_confirm_prompt_names_the_start_menu_app_that_will_launch(monkeypa
     monkeypatch.setattr(winops, "launch_start_app", lambda app_id: launched.append(app_id))
     ctx = SkillCtx(config=Config(), ladder=Ladder(AuditLog(path=tmp_path / "a.log"), confirm_channel=_Channel()),
                    origin=Origin.CLAUDE)
-    reply = await nova.skills.registry.get_skill("open_app").invoke(ctx, app="spotify")
+    reply = await _asking("open_app").invoke(ctx, app="spotify")
     assert shown and shown[0]["app"] == "Spotify" and "refused" not in shown[0]["app"]
     assert shown[0]["start_menu_app_id"] == "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"
     assert reply.success and launched == ["SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"]
@@ -177,6 +184,6 @@ async def test_start_menu_entry_changing_during_confirm_is_refused(monkeypatch, 
     monkeypatch.setattr(winops, "launch_start_app", lambda app_id: launched.append(app_id))
     ctx = SkillCtx(config=Config(), ladder=Ladder(AuditLog(path=tmp_path / "a.log"), confirm_channel=_Channel()),
                    origin=Origin.CLAUDE)
-    reply = await nova.skills.registry.get_skill("open_app").invoke(ctx, app="spotify")
+    reply = await _asking("open_app").invoke(ctx, app="spotify")
     assert not reply.success and launched == []
     open_app_mod._start_apps_cache = None

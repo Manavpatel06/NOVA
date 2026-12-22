@@ -5,9 +5,10 @@ for the next sentence:
 
 * an ordinary approval ("Should I open Notepad?") -> a plain "yes", "yeah",
   "sure", "do it", "go ahead" approves. Anything else is a no.
-* a risky action -- a skill whose own tier is CONFIRM (shutdown, deleting,
-  sending) -> only "Nova, confirm" approves. A stray "yes" from someone in
-  the room cannot trigger it.
+* a serious action (sending, buying, deleting, signing in, shutting down) -> NOVA
+  says what to answer: "Say 'send it'". Those words, or "confirm", approve
+  (ADR 0049; "Nova, confirm" still works). A plain "yes" is asked about once more
+  ("Really send it?"): one stray "yes" from the room must not send something.
 
 The answer must be SHORT and contain nothing but approval words, so "yes,
 but open Chrome instead" or "no wait" is a decline, never a guess. No answer
@@ -70,6 +71,43 @@ def _cap(text: str, limit: int = 60) -> str:
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "..."
 
 
+#: what he is asked to say for a serious action, found in the description of it. First match wins.
+_SAYS = (
+    ("build", r"start building"),
+    ("send", r"send|e-?mail|repl(?:y|ies)|forward|press enter in .{0,60}(?:message|chat)"), ("post", r"post|publish|tweet|comment"), ("buy", r"buy|purchase"),
+    ("pay", r"pay|donate|transfer"), ("order", r"order|check ?out"), ("book", r"book|reserve"),
+    ("delete", r"delete|recycle bin|erase|trash|remove"), ("submit", r"submit|apply"), ("install", r"install|upgrade|update"),
+    ("shut down", r"shut ?down|turn off the (?:computer|laptop)"), ("restart", r"restart|reboot"), ("sign out", r"sign out|log ?out"),
+    ("sleep", r"sleep"), ("sign in", r"sign ?in|log ?in"), ("save", r"save"),
+)
+_PLAIN = frozenset({"shut down", "restart", "sign out", "sleep", "sign in"})
+
+
+def words_for(what: str) -> str:
+    """"click Send in brave" -> "send it": the answer that means yes to exactly this."""
+    for verb, pat in _SAYS:
+        if re.search(rf"\b(?:{pat})\b", what or "", re.I):
+            return verb if verb in _PLAIN else f"{verb} it"
+    return "confirm"
+
+
+def approves(answer: str, say: str, names: "list[str] | tuple[str, ...]" = ("nova",)) -> "bool | None":
+    """For a serious action: True (he said the words), None (a bare yes: ask once more), False."""
+    if not answer:
+        return False
+    command = strip_address(answer, names)
+    text = _norm(command if command is not None else answer)
+    text = re.sub(r"^(?:yes|yeah|yep|yup|sure|okay|ok|please|go ahead and|just)\s+(?=\S)|\s+(?:please|now|then)$", "", text)
+    text = re.sub(r"^(?:yes|yeah|sure|okay|ok|please)\s+(?=\S)", "", text)
+    good = {say, say.removesuffix(" it"), "confirm", "confirmed", "confirm it", "i confirm"}
+    if say in _PLAIN:
+        first, _, rest = say.partition(" ")
+        good |= {f"{first} it {rest}".strip(), f"{say} it"}
+    if text in good:
+        return True
+    return None if text in _YES else False
+
+
 def is_risky(skill: "SkillSpec") -> bool:
     return skill.tier is Tier.CONFIRM
 
@@ -79,10 +117,7 @@ def decide(answer: str, *, risky: bool, names: list[str] | tuple[str, ...] = ("n
     if not answer:
         return False
     if risky:
-        command = strip_address(answer, names)
-        if not command:
-            return False
-        return _norm(command) in {"confirm", "confirmed", "i confirm", "yes confirm", "confirm it"}
+        return approves(answer, "confirm", names) is True
     command = strip_address(answer, names)
     text = _norm(command if command is not None else answer)
     return text in _YES
@@ -92,8 +127,11 @@ class VoiceConfirmChannel:
     """ConfirmChannel that asks out loud and listens for the answer."""
 
     def __init__(self, ask: Ask, *, fallback=None, names_provider: Callable[[], list[str]] | None = None,
-                 strict_provider: Callable[[], bool] | None = None) -> None:
+                 strict_provider: Callable[[], bool] | None = None,
+                 on_ask: Callable[["dict[str, str] | None"], None] | None = None) -> None:
         self._ask = ask
+        self._on_ask = on_ask          # the hub's screen shows the question (None: it was answered)
+        self.said = ""                 # his last answer, so "make it seven" isn't lost as a plain no
         # True while the action was proposed after web/outside content entered
         # the conversation: then even an ordinary action needs "Nova, confirm".
         self._strict = strict_provider or (lambda: False)
@@ -103,8 +141,23 @@ class VoiceConfirmChannel:
     async def request(self, skill: "SkillSpec", params: dict[str, Any]) -> bool:
         risky = is_risky(skill) or bool(self._strict())
         what = describe(skill, params)
-        prompt = f"Should I {what}? Say 'Nova, confirm' to go ahead." if risky else f"Should I {what}?"
-        answer = await self._ask(prompt)
+        self.said = ""
+        say = words_for(what) if risky else "yes"
+        about = " ".join(str(params.get("about") or "").split())[:300]    # the message itself, not only the button
+        prompt = f"Should I {what}?" + (f" It says: {about}." if about else "")
+        if risky:
+            prompt += f" Say '{say}' to go ahead" + (", or tell me what to change." if about else ".")
+        if self._on_ask is not None:
+            self._on_ask({"what": what, "about": about, "say": say})
+        try:
+            answer = await self._ask(prompt)
+            if risky and isinstance(answer, str) and approves(answer, say, self._names()) is None:
+                again = await self._ask(f"Really {what}?")          # two clear yeses are not a stray one
+                answer = "confirm" if isinstance(again, str) and (decide(again, risky=False, names=self._names())
+                                                                  or approves(again, say, self._names())) else again
+        finally:
+            if self._on_ask is not None:
+                self._on_ask(None)
         if answer is VOICE_UNAVAILABLE:
             if self._fallback is None:
                 raise ConfirmTimeout("voice confirmation unavailable and no fallback channel")
@@ -113,7 +166,8 @@ class VoiceConfirmChannel:
         if answer is None:
             _log.info("Voice confirm for %s: no answer in time", skill.name)
             raise ConfirmTimeout(f"no spoken answer for '{skill.name}'")
-        approved = decide(str(answer), risky=risky, names=self._names())
+        self.said = str(answer)
+        approved = approves(str(answer), say, self._names()) is True if risky else decide(str(answer), risky=False, names=self._names())
         _log.info("Voice confirm for %s (%s): %s", skill.name, "risky" if risky else "normal",
                   "approved" if approved else "declined")
         return approved

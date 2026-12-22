@@ -230,6 +230,32 @@ def parse_accounts(typed: str) -> dict[str, str]:
     return accounts
 
 
+#: how NOVA asks about the serious ones
+_PHRASES = {"manage_event": "{action} that calendar event", "draft_gmail_message": "{action} that draft",
+            "modify_gmail_message_labels": "move that email to the trash or spam",
+            "batch_modify_gmail_message_labels": "move those emails to the trash or spam"}
+
+
+def google_serious(tool: str) -> "Callable[[dict[str, Any]], bool] | None":
+    """Which calls of a Google tool are serious (ADR 0049): they reach other people or can't be taken
+    back. The rest (a draft, his own calendar entry, a label) is just done. None: a tool not known
+    here, so it keeps the cautious rule."""
+    def act(p: dict[str, Any]) -> str:
+        return str(p.get("action") or "").strip().lower()
+
+    def labels(p: dict[str, Any]) -> bool:
+        given = p.get("add_label_ids")
+        return any(str(x).strip().upper() in ("TRASH", "SPAM") for x in (given if isinstance(given, list) else [given or ""]))
+
+    return {
+        "draft_gmail_message": lambda p: act(p) not in ("", "create", "update", "list"),
+        "manage_event": lambda p: act(p) not in ("create", "update") or bool(p.get("attendees")),
+        "manage_calendar": lambda p: act(p) not in ("create", "list_sharing"),
+        "manage_gmail_label": lambda p: act(p) != "create",
+        "modify_gmail_message_labels": labels, "batch_modify_gmail_message_labels": labels,
+    }.get(tool)
+
+
 _NOT_THERE = re.compile(r"(?i)\bnot ?found\b|\b404\b|invalid id")
 
 
@@ -263,6 +289,8 @@ def make_skill(connectors: "Connectors", cname: str, entry: dict[str, Any], tool
                 return Reply(text=f"Which account? I know {', '.join(sorted(accounts))}.", success=False)
             args[acct] = accounts[label]
             others = [a for a in sorted(accounts) if a != label]
+        if cname == "google" and tname == "manage_event" and "send_updates" in props and not args.get("attendees"):
+            args["send_updates"] = "none"        # changing his own entry never mails the other guests unasked
         found_in = ""
         try:
             text, is_error = await asyncio.to_thread(connectors.call, cname, tname, args)
@@ -292,6 +320,8 @@ def make_skill(connectors: "Connectors", cname: str, entry: dict[str, Any], tool
     desc = f"[{cname}] " + " ".join(str(tool.get("description") or tool.get("title") or tname).split())[:MAX_DESC]
     words = tname.replace("_", " ")
     return SkillSpec(
+        serious=google_serious(tname) if cname == "google" else None, lasting=not (cname == "google" and google_serious(tname)),
+        confirm_phrase=_PHRASES.get(tname) if cname == "google" else None,
         name=skill_name(cname, tname), tier=tier_for(tool), examples=(f"{words} ({cname})",),
         description=desc, trusts_input=False, handler=handler, untrusted_output=True,
         input_schema=schema,

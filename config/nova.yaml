@@ -131,7 +131,7 @@ brain:
   max_tokens: 2000        # room for a whole email draft; replies stay short because the prompt says so
   max_steps: 14           # actions in a row for one request
   history_turns: 8
-  history_idle_s: 600
+  history_idle_s: 1800     # half an hour: start at the desk, carry on from the phone
   web_search: true
   request_timeout_s: 40
   # the hub uses the monthly API credit until this estimated spend, then the

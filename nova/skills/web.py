@@ -28,7 +28,7 @@ import re
 
 from nova.log import get_logger
 from nova.security.tiers import Tier
-from nova.skills.registry import Reply, SkillCtx, skill
+from nova.skills.registry import OwnWords, Reply, SkillCtx, skill
 from nova.system import winops
 
 logger = get_logger("skills.web")
@@ -261,6 +261,9 @@ def resolve_site(site: str) -> tuple[str, str] | None:
         "google calendar, ...) or a spoken domain like 'example.com'. One parameter: site (str)."
     ),
     trusts_input=False,
+    # an address can carry something out: after outside text, a site that isn't a well-known one must be his idea
+    lasting=lambda p: " ".join(str(p.get("site", "")).lower().split()) not in SITES,
+    own_words=OwnWords(share=0.5),
     patterns=[
         rf"{_OPEN_VERB} (?:the |my )?(?P<site>{_SITE_ALT}){_SITE_TAIL}",
         rf"{_OPEN_VERB} (?:the (?:website |site )?)?(?P<site>(?:www |www dot )?{_DOMAIN})(?: website| site)?(?: (?:in|on|with|using) (?:the |my )?(?P<browser>browser|brave|chrome|google chrome|edge|microsoft edge|firefox|opera|vivaldi)(?: browser)?)?",

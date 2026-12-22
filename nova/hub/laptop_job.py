@@ -33,7 +33,7 @@ _log = get_logger("hub.laptop")
 
 MAX_STEPS = 30
 MAX_S = 140.0             # one spoken turn waits at most 170 s for NOVA's next words
-MAX_ASKS = 4
+MAX_ASKS = 5
 STEP_TIMEOUT_S = 25.0
 OPEN_WAIT_S = 1.5         # a page or an app needs a moment before it is worth looking at
 SETTLE_S = 0.5
@@ -126,10 +126,11 @@ def named_in(address: str, job: str) -> bool:
 class LaptopJob:
     def __init__(self, *, egress: Any, key: Callable[[], str | None], model: str, spend: Callable[[], Any],
                  step: Callable[[dict], Awaitable[dict]], run: Callable[[str, dict], Awaitable[dict]],
-                 ask: Callable[[str], Awaitable[bool]], redact_terms: tuple[str, ...] = (),
+                 ask: Callable[..., Awaitable["tuple[bool, str]"]], show: Callable[[str], Any] = lambda t: None, redact_terms: tuple[str, ...] = (),
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         self._egress, self._key, self._model, self._spend = egress, key, model, spend
         self._step, self._run, self._ask = step, run, ask
+        self._show = show
         self._terms = redact_terms
         self._clock, self._sleep = clock, sleep
         self.steps: list[str] = []         # the kinds of steps taken, for the log and the tests
@@ -175,17 +176,21 @@ class LaptopJob:
             self.steps.append(str(name))
             if name == "finish":
                 return str(given.get("report") or "Done.")[:800], given.get("done") is not False
+            self._show(self._label(str(name), given, look))
             result = await self._one(str(name), given, job)
             if result.get("ask"):
                 asks += 1
                 if asks > MAX_ASKS:
                     return "That needs more yeses than I should be asking for. I've left it on your screen.", False
                 spent += self._clock() - since            # his thinking time isn't NOVA's
-                yes = await self._ask(f"{result['ask']}" + (f" in {result['app']}" if result.get("app") else ""))
+                yes, said = await self._ask(f"{result['ask']}" + (f" in {result['app']}" if result.get("app") else ""),
+                                            str(result.get("about") or ""))
                 since = self._clock()
                 await self._step({"op": "start"})          # he may have used the talk key to answer
                 result = (await self._one(str(name), given, job, approved=result["ask"]) if yes else
-                          {"ok": False, "why": "Manav said no to that step. Don't do it another way."})
+                          {"ok": False, "why": (f"Manav wants it changed first. He said: \"{said[:200]}\". Make that change, then do "
+                                                "this step again (he will be asked again)") if said else
+                           "Manav said no to that step. Don't do it another way."})
             if result.get("stopped"):
                 return "You took over, so I stopped.", False
             await self._sleep(OPEN_WAIT_S if name in ("open_site", "search_web", "switch_app") else SETTLE_S)
@@ -206,6 +211,16 @@ class LaptopJob:
                 {"type": "tool_result", "tool_use_id": use.get("id"), "is_error": not result.get("ok"),
                  "content": redact(f"{note} {seen}", redact_terms=self._terms)}]})
         return "I've done a lot of steps and it still isn't finished, so I stopped. It's on your screen.", False
+
+    @staticmethod
+    def _label(name: str, given: dict[str, Any], look: dict[str, Any]) -> str:
+        """The step as the hub's screen shows it."""
+        item = next((i for i in look.get("items") or [] if i.get("n") == given.get("n")), {})
+        what = str(item.get("name") or "")[:40]
+        return {"click": f"Pressing {what}" if what else "Pressing a button", "type_text": f"Typing in {what}" if what else "Typing",
+                "press_enter": "Pressing Enter", "scroll": "Scrolling", "open_site": f"Opening {str(given.get('address', ''))[:50]}",
+                "search_web": f"Searching for {str(given.get('query', ''))[:50]}", "switch_app": f"Going to {str(given.get('app', ''))[:30]}",
+                }.get(name, "Looking at the page")
 
     async def _one(self, name: str, given: dict[str, Any], job: str, approved: str = "") -> dict[str, Any]:
         more = {"approved": approved} if approved else {}
@@ -249,7 +264,7 @@ class LaptopJob:
 
 
 def make_skills(switch: Switch, *, start: Callable[[Any], LaptopJob | None], online: Callable[[], bool]) -> dict[str, Any]:
-    from nova.skills.registry import Reply, SkillSpec
+    from nova.skills.registry import OwnWords, Reply, SkillSpec
 
     async def use_laptop(ctx, job: str):
         if not switch.on():
@@ -284,11 +299,14 @@ def make_skills(switch: Switch, *, start: Callable[[Any], LaptopJob | None], onl
                         "calendar, files, volume). It asks him by itself before sending, buying, booking, deleting or "
                         "signing in. Parameter: job (str: the whole job in his words, with every detail he gave, such as "
                         "the site, the names and the dates; it knows nothing else about this conversation).",
-            trusts_input=False, handler=use_laptop, untrusted_output=True, confirm_phrase="do this on your laptop: {job}"),
+            trusts_input=False, handler=use_laptop, untrusted_output=True, confirm_phrase="do this on your laptop: {job}",
+            lasting=True, own_words=OwnWords(share=0.5)),
         "allow_laptop": SkillSpec(
             name="allow_laptop", tier=Tier.ACT,
             examples=("stop using my laptop", "hands off my laptop", "you can use my laptop again"),
             description="His switch for use_laptop: whether NOVA may look at and click things on the laptop's screen at "
                         "all. Parameter: on (str: 'yes' or 'no').",
-            trusts_input=False, handler=allow_laptop, confirm_phrase="change whether I can use your laptop's screen ({on})"),
+            trusts_input=False, handler=allow_laptop, confirm_phrase="change whether I can use your laptop's screen ({on})",
+            lasting=lambda p: str(p.get("on", "yes")).strip().lower() not in ("no", "false", "off", "stop", "0"),
+            own_words=OwnWords(cues=frozenset({"laptop", "screen", "hands"}), cue_needed=True)),
     }

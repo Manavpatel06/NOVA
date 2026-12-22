@@ -126,7 +126,7 @@ async def test_a_risky_action_asks_on_the_same_channel_and_needs_nova_confirm(tm
     brain = _Brain(calls=[("upgrade_nova", {"request": "a skill that flips a coin"})], answer="building")
     ch = _Channel(answers=["Nova, confirm"])
     assert await _assistant(tmp_path, brain).turn("add a coin flip skill", ch) == "building"
-    assert ch.asked and "Nova, confirm" in ch.asked[0]
+    assert ch.asked and "Say 'build it' to go ahead" in ch.asked[0]       # and "Nova, confirm" still counts
     assert local_service.calls == [("/v1/forge/request", {"request": "a skill that flips a coin"})]
 
 

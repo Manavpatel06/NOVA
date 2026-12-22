@@ -6,7 +6,7 @@ from __future__ import annotations
 from nova.brain.hub_tier import HubUnavailable, hub_post
 from nova.log import get_logger
 from nova.security.tiers import Tier
-from nova.skills.registry import Reply, SkillCtx, skill
+from nova.skills.registry import OwnWords, Reply, SkillCtx, skill
 
 logger = get_logger("skills.build")
 
@@ -24,6 +24,8 @@ logger = get_logger("skills.build")
                  "existing name to keep working on that project)."),
     trusts_input=False,
     patterns=[r"(?:build|code|program) (?:me )?(?P<request>.+)"],
+    lasting=True,
+    own_words=OwnWords(cues=frozenset({"build", "make", "create", "code", "program", "write"})),
     confirm_phrase="start building {request} with Claude Code",
 )
 async def build_project(ctx: SkillCtx, request: str, name: str = "") -> Reply:

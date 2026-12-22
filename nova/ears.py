@@ -37,6 +37,7 @@ AFTER_QUIET_S = 0.3    # ... or only this long when the mic barely hears NOVA at
 RATE = 16000
 HOLD_MIN_S = 0.3       # a talk-key press shorter than this was a slip, not a sentence
 HOLD_MAX_S = 30.0      # and nothing longer than this is kept
+STOP_MAX_S = 3.0       # while NOVA works, only something this short is sent on (it may be "stop")
 CUT_WAIT_S = 1.2       # after the voice stopped for him: no sentence started within this = a false alarm
 LEVEL_HOP_S = 0.03     # how finely the loudness of what NOVA plays is followed
 
@@ -236,6 +237,8 @@ class Ears:
         self._barge_in = barge_in
         self._guard = guard
         self._speaking = threading.Event()     # a reply is being played
+        self._waiting = threading.Event()      # NOVA is working on what he said: "stop" still gets through (ADR 0050)
+        self._stopping = threading.Event()     # ... one such sentence at a time
         self._stop_play = threading.Event()    # ... and should stop now
         self._cut: str | None = None           # "voice" or "key": the voice stopped for him; his sentence is being taken
         self._cut_at = 0.0
@@ -286,6 +289,13 @@ class Ears:
             self._over_nova(frame, seg, now)
             return
         cutting = self._cut is not None        # NOVA went quiet for him: this is his sentence
+        if self._waiting.is_set() and not cutting and not self._holding and self._listening():
+            if self._stopping.is_set():
+                return
+            said = seg.process(frame)
+            if said is not None and len(said) <= STOP_MAX_S * RATE:       # "stop" is short; a conversation isn't sent
+                self._send_stop(to_pcm16(said), bool(self._held is not None and self._held()))
+            return
         blocked = (not self._listening() or self._busy.is_set()) and not cutting
         if self._held is not None and self._held() and not blocked:
             if not self._holding:                       # the talk key just went down
@@ -360,6 +370,20 @@ class Ears:
             except queue.Full:
                 pass
 
+    def _send_stop(self, pcm16: bytes, addressed: bool) -> None:
+        """Something short said while NOVA works. The hub drops it unless it means stop."""
+        self._stopping.set()
+
+        def send() -> None:
+            try:
+                self._send(pcm16, True) if addressed else self._send(pcm16)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self._stopping.clear()
+
+        threading.Thread(target=send, name="ears-stop", daemon=True).start()
+
     def feed(self, pcm16: bytes, addressed: bool = False, interrupt: bool = False) -> None:
         """One finished utterance (16 kHz mono int16). addressed: said with the
         talk key held, so it is for NOVA whatever it starts with. interrupt:
@@ -420,6 +444,7 @@ class Ears:
 
     def handle(self, pcm16: bytes, addressed: bool = False, interrupt: bool = False) -> dict:
         try:
+            self._waiting.set()
             if interrupt:
                 out = self._send(pcm16, addressed, True)
             else:
@@ -427,6 +452,8 @@ class Ears:
         except Exception as exc:  # noqa: BLE001 -- the hub may be restarting
             _log.warning("Couldn't reach NOVA on the hub (%s)", type(exc).__name__)
             return {}
+        finally:
+            self._waiting.clear()
         if not isinstance(out, dict) or out.get("ignored"):
             if interrupt and self._paused is not None:   # it wasn't for NOVA after all: carry on
                 if self._guard is not None:

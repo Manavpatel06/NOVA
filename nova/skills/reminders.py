@@ -41,6 +41,7 @@ def _note(alerts_ready: bool) -> str:
                  "then: NOVA also phones him, when phone calls are set up)."),
     trusts_input=False,
     # ADR 0042: "remind me ..." is his own request; a phone call or an urgent ring only if he said so
+    lasting=lambda p: str(p.get("call", "")).strip().lower() in ("yes", "true", "1"),      # that one phones him, on his credit
     own_words=OwnWords(cues=frozenset({"remind", "reminder", "reminders", "wake", "alarm", "nudge"}),
                        needs=(("call", frozenset({"call", "phone", "ring"})),
                               ("urgent", frozenset({"urgent", "important", "urgently"})))),

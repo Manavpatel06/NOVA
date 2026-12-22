@@ -128,12 +128,12 @@ def _assistant(tmp_path, calls, done):
 
     local = {
         "remember": SkillSpec(name="remember", tier=Tier.ACT, examples=("x",), description="save a fact", trusts_input=False,
-                              handler=keep, confirm_phrase="remember that {fact}", own_words=OwnWords()),
+                              handler=keep, confirm_phrase="remember that {fact}", own_words=OwnWords(), lasting=True),
         "add_task": SkillSpec(name="add_task", tier=Tier.ACT, examples=("x",), description="add a task", trusts_input=False,
                               handler=task, confirm_phrase="add {task} to your list",
                               own_words=OwnWords(cues=frozenset({"list", "task"}))),
         "forget": SkillSpec(name="forget", tier=Tier.ACT, examples=("x",), description="forget", trusts_input=False,
-                            handler=forget, confirm_phrase="forget {what}"),
+                            handler=forget, confirm_phrase="forget {what}", lasting=True),
     }
     return HubAssistant(Config(), audit=AuditLog(tmp_path / "audit.log"), egress=None, brain=_Brain(calls),
                         journal=False, local_skills=local)
@@ -186,7 +186,7 @@ def _assistant_with(tmp_path, brain, done):
 
     local = {"remind_me": SkillSpec(name="remind_me", tier=Tier.ACT, examples=("x",), description="remind", trusts_input=False,
                                     handler=remind, confirm_phrase="remind you to {text}",
-                                    own_words=OwnWords(cues=frozenset({"remind"})))}
+                                    lasting=True, own_words=OwnWords(cues=frozenset({"remind"})))}
     return HubAssistant(Config(), audit=AuditLog(tmp_path / "audit.log"), egress=None, brain=brain,
                         journal=False, local_skills=local)
 

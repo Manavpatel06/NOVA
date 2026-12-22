@@ -6,7 +6,7 @@ from __future__ import annotations
 from nova.brain.hub_tier import HubUnavailable, hub_post
 from nova.log import get_logger
 from nova.security.tiers import Tier
-from nova.skills.registry import Reply, SkillCtx, skill
+from nova.skills.registry import OwnWords, Reply, SkillCtx, skill
 
 logger = get_logger("skills.phone")
 
@@ -20,6 +20,8 @@ logger = get_logger("skills.phone")
                  "later time use remind_me with call='yes'."),
     trusts_input=False,
     patterns=[r"(?:call|phone|ring) me(?: now| please)?", r"give me a (?:call|ring)"],
+    lasting=True,      # it spends his phone credit
+    own_words=OwnWords(cues=frozenset({"call", "phone", "ring"}), cue_needed=True, cue_share=0.0),
 )
 async def call_me(ctx: SkillCtx, message: str = "You asked me to call you.") -> Reply:
     try:

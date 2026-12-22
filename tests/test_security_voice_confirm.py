@@ -34,13 +34,13 @@ def test_anything_else_declines_normal_actions(said):
     assert decide(said, risky=False) is False
 
 
-@pytest.mark.parametrize("said", ["Nova, confirm", "nova confirm", "Hey Nova, confirm.", "Nova, I confirm"])
-def test_risky_needs_name_plus_confirm(said):
+@pytest.mark.parametrize("said", ["Nova, confirm", "nova confirm", "Hey Nova, confirm.", "Nova, I confirm", "confirm"])
+def test_risky_needs_confirm(said):
     assert decide(said, risky=True) is True
 
 
-@pytest.mark.parametrize("said", ["yes", "confirm", "yeah do it", "Nova, yes", "Nova", "Nova confirm the other thing"])
-def test_risky_refuses_plain_yes_or_confirm_without_name(said):
+@pytest.mark.parametrize("said", ["yes", "yeah do it", "Nova, yes", "Nova", "Nova confirm the other thing"])
+def test_risky_refuses_a_single_plain_yes(said):
     assert decide(said, risky=True) is False
 
 
@@ -73,11 +73,11 @@ async def test_channel_risky_prompt_mentions_confirm_and_declines_yes():
 
     async def ask(prompt):
         asked.append(prompt)
-        return "yes"
+        return "yes" if len(asked) == 1 else "no"
 
     ch = VoiceConfirmChannel(ask)
     assert await ch.request(_spec(name="shutdown_computer", tier=Tier.CONFIRM, phrase="shut down the computer"), {}) is False
-    assert "Nova, confirm" in asked[0]
+    assert asked == ["Should I shut down the computer? Say 'shut down' to go ahead.", "Really shut down the computer?"]
 
 
 async def test_no_answer_is_a_timeout_not_a_decline():
@@ -224,7 +224,17 @@ async def _mic(app):
         await asyncio.sleep(0.01)
 
 
-async def test_claude_proposal_is_approved_by_voice_end_to_end(app, monkeypatch):
+@pytest.fixture
+def asks_first(monkeypatch):
+    """media_play_pause as if it were one of the few skills that still ask (ADR 0049): these tests are about
+    the asking, not about which skills do it."""
+    from nova.skills import registry
+
+    spec = registry.get_skill("media_play_pause")
+    monkeypatch.setitem(registry._REGISTRY, "media_play_pause", dataclasses.replace(spec, lasting=True))
+
+
+async def test_claude_proposal_is_approved_by_voice_end_to_end(app, monkeypatch, asks_first):
     """The 2026-10-14 case: a misheard command -> Claude proposes an ACT
     skill -> NOVA asks out loud -> "yes" -> it runs. No dialog involved."""
     import nova.system.winops as winops
@@ -246,7 +256,7 @@ async def test_claude_proposal_is_approved_by_voice_end_to_end(app, monkeypatch)
     assert reply is not None and reply.success
 
 
-async def test_claude_proposal_declined_by_voice_does_not_run(app, monkeypatch):
+async def test_claude_proposal_declined_by_voice_does_not_run(app, monkeypatch, asks_first):
     import nova.system.winops as winops
 
     pressed = []

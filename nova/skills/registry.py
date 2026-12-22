@@ -17,6 +17,7 @@ import importlib
 import inspect
 import re
 import pkgutil
+import dataclasses
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -227,6 +228,7 @@ class OwnWords:
     share: float = 0.6
     cue_share: float = 0.34
     needs: tuple[tuple[str, frozenset[str]], ...] = ()
+    cue_needed: bool = False      # for a call with nothing of his in it ("call me", an on/off switch): he must name it
 
 
 @dataclass(frozen=True)
@@ -285,8 +287,31 @@ class SkillSpec:
     # Connected apps (ADR 0030): the tool's own JSON-schema parameters, used
     # for the brain's tool list instead of "every parameter is a string".
     input_schema: dict[str, Any] | None = None
-    # ADR 0042: see OwnWords. None (almost every skill): the usual rule, no exception.
+    # ADR 0042: see OwnWords. Only read for a `lasting` skill.
     own_words: OwnWords | None = None
+    # ADR 0049 (Manav, 2026-12-22: "drop the confirmation completely, ask for serious things").
+    # After outside text (an email, a page) an ACT skill just runs, unless it is `lasting`: it would
+    # leave something behind that keeps acting (a memory, a loop), spends money, or could carry his
+    # data to a place the outside text chose. Those still ask, unless his own words asked for it.
+    # A function of the parameters when only some calls are like that.
+    lasting: "bool | Callable[[dict[str, Any]], bool]" = False
+    # For a skill whose tool does both small and serious things (a calendar tool that adds and
+    # deletes): is THIS call serious? True -> CONFIRM, False -> ACT, whatever `tier` says.
+    serious: "Callable[[dict[str, Any]], bool] | None" = None
+
+    def tier_for(self, params: dict[str, Any]) -> Tier:
+        if self.serious is None:
+            return self.tier
+        try:
+            return Tier.CONFIRM if self.serious(params) else Tier.ACT
+        except Exception:  # noqa: BLE001 -- can't tell: ask
+            return Tier.CONFIRM
+
+    def is_lasting(self, params: dict[str, Any]) -> bool:
+        try:
+            return bool(self.lasting(params)) if callable(self.lasting) else bool(self.lasting)
+        except Exception:  # noqa: BLE001
+            return True
 
     async def invoke(self, ctx: SkillCtx, **params: Any) -> Reply:
         # Layer 2 of docs/SECURITY_SPEC.md §1.3: the skill-parameter binder's
@@ -375,7 +400,9 @@ class SkillSpec:
         # which is exactly the composition authorize() resolves (ceiling
         # wins) — this is where that becomes reachable from a real
         # proposal, not just a direct authorize() call.
-        floor = Tier.CONFIRM if ctx.origin is Origin.CLAUDE else None
+        # Since ADR 0049 the floor is only for `lasting` skills; the rest either ask anyway (CONFIRM)
+        # or can be undone, and Manav wants those simply done.
+        floor = Tier.CONFIRM if ctx.origin is Origin.CLAUDE and self.is_lasting(params) else None
         origin = ctx.origin.value if ctx.origin is Origin.CLAUDE else None
         # ADR 0042 (Manav, 2026-11-30): a small undoable action that the sentence he just said
         # asked for is his action, not the outside text's, and is not raised to CONFIRM. Still
@@ -391,8 +418,9 @@ class SkillSpec:
         # that enforces the permission ladder and produces an audit record
         # for every invocation, including READ ("free" means no confirmation
         # friction, not unaudited — docs/THREAT_MODEL.md §4).
+        asked = self if self.serious is None else dataclasses.replace(self, tier=self.tier_for(params))
         decision = await ctx.ladder.authorize(
-            self, params, floor=floor, ceiling=ceiling, origin=origin, confirm_display=pre_resolution,
+            asked, params, floor=floor, ceiling=ceiling, origin=origin, confirm_display=pre_resolution,
         )
         if not decision.allowed:
             spoken = _spoken_denial_text(decision.reason)
@@ -454,6 +482,7 @@ def skill(
     catch_all_patterns: list[str] | None = None,
     untrusted_output: bool = False,
     own_words: OwnWords | None = None,
+    lasting: "bool | Callable[[dict[str, Any]], bool]" = False,
 ) -> Callable[[Handler], Handler]:
     """Decorator: registers `name` in the module-level registry at import
     time. Raises SkillError on a duplicate name, an empty examples list, an
@@ -517,6 +546,7 @@ def skill(
             catch_all_patterns=tuple(catch_all),
             untrusted_output=untrusted_output,
             own_words=own_words,
+            lasting=lasting,
         )
         return handler
 

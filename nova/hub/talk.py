@@ -133,6 +133,9 @@ def split_speech(text: str) -> list[str]:
     return pieces
 
 
+#: said while NOVA is working, these end the work
+WORK_STOP = frozenset({"stop", "stop it", "stop that", "stop stop", "cancel", "cancel that", "stop working", "stop please", "please stop"})
+WORK_STOP_NAMED = frozenset({"never mind", "nevermind", "leave it", "forget it", "enough", "that's enough", "thats enough", "wait", "hold on"})
 FOLLOW_UP_S = 8.0        # after a bare "Nova": the next sentence needs no name
 MIN_CONFIDENCE = -0.8    # always-open mics: less sure than this is noise heard as words (ADR 0035)
 ECHO_S = 30.0            # NOVA's own recent replies, to recognise hearing itself (ADR 0035)
@@ -318,6 +321,7 @@ class Talk:
         if session.answer is not None and not session.answer.done():
             # this is the answer to the question NOVA just asked
             self._loop.call_soon_threadsafe(_set, session.answer, heard)
+            self._face("resume")
         elif session.task is not None and not session.task.done():
             return self._with_stt(stt_ms, self._out(heard, "Still working on the last one.", awaiting=False, want_audio=body.get("speak")))
         elif not heard:
@@ -430,8 +434,12 @@ class Talk:
             if not heard:
                 return {"ignored": True}
             self._loop.call_soon_threadsafe(_set, session.answer, heard)
+            self._face("resume")
         else:
             if session.task is not None and not session.task.done():
+                if self._told_to_stop(heard, addressed):
+                    self._log_heard(device, heard, "stopped NOVA's work", confidence)
+                    return self._stop_work(session, heard)
                 return {"ignored": True}  # mid-turn chatter is not a new command
             if not heard:
                 return {"ignored": True}
@@ -479,6 +487,28 @@ class Talk:
         self._converse(session, heard, words)
         return self._out(heard, words, awaiting=kind == "ask", want_audio=want_audio, pre=session.prespeak,
                          session=session)
+
+    def _told_to_stop(self, heard: str, addressed: bool) -> bool:
+        """"Stop" while NOVA is working (ADR 0050): with its name, with the key held, or just the word."""
+        from nova.brain.address import strip_address
+        from nova.hub.conversation import words
+
+        command = strip_address(heard, self._names())
+        said = " ".join(words(command if command is not None else heard))
+        return said in WORK_STOP or ((command is not None or addressed) and said in WORK_STOP_NAMED)
+
+    def _stop_work(self, session: _Session, heard: str) -> dict[str, Any]:
+        def cancel() -> None:
+            task = session.task
+            if task is not None and not task.done():
+                task.cancel()
+                session.events.put_nowait(("done", "Okay, stopped."))      # whoever waits for the answer gets this one
+            if self.face is not None and hasattr(self.face, "finished"):
+                self.face.step_done(False)
+                self.face.finished()
+
+        self._loop.call_soon_threadsafe(cancel)
+        return {"heard": heard, "say": "", "stopped": True, "awaiting": False}
 
     # --- conversation mode (ADR 0029) -----------------------------------------
 
@@ -571,6 +601,7 @@ class Talk:
         session = self._session(f"phone-{call_sid}")
         if session.answer is not None and not session.answer.done():
             self._loop.call_soon_threadsafe(_set, session.answer, heard)
+            self._face("resume")
         elif session.task is None or session.task.done():
             channel = _PageChannel(session, name="a phone call", armed_by=ArmedBy.VOICE)
             self._face("thinking", "a phone call", heard)
@@ -590,6 +621,10 @@ class Talk:
                 self.face.thinking(a, b)
             elif mode == "speaking":
                 self.face.speaking(a)
+            elif mode == "resume" and hasattr(self.face, "resume"):
+                self.face.resume()
+            elif mode == "first":
+                getattr(self.face, "first", self.face.speaking)(a)
         except Exception:  # noqa: BLE001 -- the screen never breaks a conversation
             pass
 
@@ -630,6 +665,8 @@ class Talk:
                 _log.error("turn failed (%s)", type(exc).__name__)
                 reply = "Sorry, something went wrong."
             await session.events.put(("done", reply))
+            if self.face is not None and hasattr(self.face, "finished"):
+                self.face.finished()
 
         session.task = asyncio.get_running_loop().create_task(run())
 
@@ -699,7 +736,7 @@ class Talk:
                 job["cancelled"] = True        # nobody will fetch it: stop making it
             return False
         self._said.append((time.monotonic(), text))
-        self._face("speaking", text)
+        self._face("first", text)
         session.speech = jid
         note = getattr(getattr(self.assistant, "brain", None), "note", None)
         if note is not None:          # so "yes, it's for class" has NOVA's question to answer

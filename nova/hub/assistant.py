@@ -24,6 +24,7 @@ import time
 import dataclasses
 import inspect
 import re
+from collections import deque
 from typing import Any, Callable, Protocol
 
 from nova.log import get_logger
@@ -65,6 +66,32 @@ _WHY = (
     ("wrong or missing details", re.compile(r"(?i)\b400\b|validation error|invalid|required|bad request|missing")),
     ("no answer in time", re.compile(r"(?i)time.?out|timed out|didn't answer|in time|stopped|isn't running")),
 )
+
+
+#: how the screen says what NOVA is doing
+_DOING = {
+    "search_gmail": "Looking through your email", "get_gmail": "Reading the email", "draft_gmail": "Writing the draft",
+    "get_events": "Checking your calendar", "manage_event": "Changing your calendar", "query_freebusy": "Checking when you're free",
+    "gmail_message_labels": "Sorting your email", "canvas_due": "Checking what's due", "use_laptop": "Working on your laptop",
+    "remind_me": "Setting the reminder", "set_timer": "Setting the timer", "add_task": "Adding it to your list",
+    "list_tasks": "Looking at your list", "what_now": "Looking at your day", "briefing": "Getting your briefing",
+    "remember": "Making a note of that", "recall": "Thinking back", "weather": "Checking the weather", "tidy_folder": "Tidying the folder",
+    "read_file": "Reading the file", "write_file": "Writing the file", "edit_file": "Changing the file", "list_folder": "Looking in the folder",
+    "move_files": "Moving the files", "delete_file": "Moving it to the Recycle Bin", "undo_files": "Putting it back",
+    "build_project": "Handing it to Claude Code", "whats_waiting": "Checking what's waiting", "open_website": "Opening the site",
+    "open_app": "Opening the app", "open_file": "Opening the file", "google_search": "Searching the web", "youtube": "Finding it on YouTube",
+}
+
+
+def doing(name: str) -> str:
+    return next((v for k, v in _DOING.items() if k == name or (name.startswith("google_") and k in name)),
+                name.replace("google_", "").replace("_", " ").capitalize())
+
+
+def correction(said: str) -> bool:
+    """Did he answer the question with a change ("make it seven") instead of yes or no?"""
+    w = re.findall(r"[a-z']+", (said or "").lower())
+    return len(w) >= 3 and w[0] not in ("no", "nope", "nah", "don't", "dont", "stop", "cancel", "never", "leave", "forget", "not")
 
 
 def why(text: str) -> str:
@@ -111,11 +138,23 @@ class HubAssistant:
             self._ask, fallback=None,
             names_provider=lambda: list(config.wake.names),
             strict_provider=lambda: self._strict,
+            on_ask=lambda q: self._show("asking", q),
         ))
+        self.face: Any = None            # the hub's screen, told what NOVA is doing (ADR 0050)
+        self.doings: deque[tuple[float, str, bool]] = deque(maxlen=60)     # what NOVA did, for "what did you do?"
+        self.on_turn: Callable[[str], Any] | None = None      # his sentence, after a turn (nova/hub/learn.py)
         self.router = Router(confidence_floor=config.brain.confidence_floor,
                              ambiguity_margin=config.brain.ambiguity_margin)
         self.spend = None
         self.brain = brain if brain is not None else self._make_brain()
+
+    def _show(self, what: str, *a: Any) -> None:
+        face = getattr(self, "face", None)
+        if face is not None:
+            try:
+                getattr(face, what)(*a)
+            except Exception:  # noqa: BLE001 -- the screen is a nicety
+                pass
 
     # --- setup ------------------------------------------------------------
 
@@ -212,13 +251,15 @@ class HubAssistant:
         async def nothing(ctx: Any) -> None:
             return None
 
-        async def ask(what: str) -> bool:
+        async def ask(what: str, about: str = "") -> "tuple[bool, str]":
             # through the ladder like any risky action: "Nova, confirm", and it is in the audit log
             spec = SkillSpec(name="laptop_step", tier=Tier.CONFIRM, examples=("x",), description="one step on the laptop",
                              trusts_input=False, handler=nothing, confirm_phrase="{what}")
-            return (await ctx.ladder.authorize(spec, {"what": what})).allowed
+            ok = (await ctx.ladder.authorize(spec, {"what": what, **({"about": about} if about else {})})).allowed
+            said = getattr(getattr(ctx.ladder, "_confirm_channel", None), "said", "")
+            return ok, said if not ok and correction(said) else ""
 
-        return LaptopJob(egress=self.egress, key=get_api_key, model=self.config.brain.hard_model or self.config.brain.model,
+        return LaptopJob(show=lambda t: self._show("step", t), egress=self.egress, key=get_api_key, model=self.config.brain.hard_model or self.config.brain.model,
                          spend=lambda: self.spend, step=step, run=run, ask=ask,
                          redact_terms=tuple(self.config.security.redact_terms))
 
@@ -430,7 +471,11 @@ class HubAssistant:
                 return ("You already asked him about this and he didn't approve it, so it was not done. "
                         "Don't try it again now; tell him it's ready when he wants it."), False
             ran.append(name)
+            self._show("step", doing(name))
             self._strict = tainted
+            channel = getattr(self.ladder, "_confirm_channel", None)
+            if hasattr(channel, "said"):
+                channel.said = ""
             try:
                 reply = await spec.invoke(self._ctx(tainted=tainted), **params)
             except TypeError as exc:  # wrong/missing params: tell the model, let it retry
@@ -441,8 +486,15 @@ class HubAssistant:
                 return f"{name} failed", False
             finally:
                 self._strict = False
+            self._show("step_done", reply.success)
+            if spec.tier is not Tier.READ:
+                self.doings.append((time.time(), doing(name), reply.success))
             if reply.success:
                 self._actions.append(name)
+            elif not_approved(reply.text) and correction(getattr(channel, "said", "")):
+                # "make it seven" is not a no: it is the next version
+                return (f"NOT done. When you asked, he said: \"{getattr(channel, 'said', '')[:200]}\". If that changes what he "
+                        "wants, call it again with the change (he will be asked again); otherwise leave it."), False
             elif not_approved(reply.text):
                 refused.add(name)
                 problems.note("not approved", f"{name}: asked, and it wasn't confirmed")
@@ -462,6 +514,11 @@ class HubAssistant:
             result = None
         if result is None:
             return "Something went wrong partway through that." if ran else NO_BRAIN
+        if dry is None and self.on_turn is not None and "remember" not in ran:
+            try:
+                self.on_turn(text)
+            except Exception:  # noqa: BLE001
+                pass
         return result.text
 
     def _instant(self, text: str):

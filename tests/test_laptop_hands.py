@@ -197,9 +197,10 @@ def job(claude, h, yes=(), opened=None):
         (opened if opened is not None else []).append((skill, params))
         return {"success": True, "text": "ok"}
 
-    async def ask(what):
+    async def ask(what, about=""):
         asked.append(what)
-        return answers.pop(0)
+        got = answers.pop(0)
+        return (False, got) if isinstance(got, str) else (got, "")
 
     async def nap(s):
         return None
@@ -266,7 +267,8 @@ async def test_the_switch_and_the_skill(tmp_path):
     switch = L.Switch(tmp_path / "hands.json")
     skills = L.make_skills(switch, start=lambda ctx: None, online=lambda: True)
     assert switch.on() and skills["use_laptop"].untrusted_output is True
-    assert all(s.own_words is None and s.tier is Tier.ACT for s in skills.values())
+    assert all(s.tier is Tier.ACT and s.is_lasting({"job": "x"}) for s in skills.values())      # an email can't start a job by itself
+    assert not skills["allow_laptop"].is_lasting({"on": "no"})                                    # "hands off" is never questioned
     assert "API credit" in (await skills["use_laptop"].handler(None, job="x")).text
     assert (await skills["allow_laptop"].handler(None, on="no")).success and not switch.on()
     assert "hands off" in (await skills["use_laptop"].handler(None, job="x")).text
