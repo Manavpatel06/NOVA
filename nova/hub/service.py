@@ -46,6 +46,7 @@ class HubService:
         "/v1/reminders": "add_reminder",
         "/v1/reminders/list": "list_reminders",
         "/v1/reminders/cancel": "cancel_reminder",
+        "/v1/reminders/move": "move_reminder",
         "/v1/brain/start": "brain_start",
         "/v1/brain/send": "brain_send",
         "/v1/brain/close": "brain_close",
@@ -392,6 +393,16 @@ class HubService:
         if not isinstance(which, str) or not which:
             raise HubError('body must be {"id": "<id>"} or {"id": "all"}')
         return {"ok": True, "cancelled": self.reminders.cancel(which)}
+
+    def move_reminder(self, body: Any) -> dict[str, Any]:
+        rid = body.get("id") if isinstance(body, dict) else None
+        if not isinstance(rid, str) or not rid:
+            raise HubError('body must be {"id": "<id>", "due": <unix time>}')
+        try:
+            r = self.reminders.move(rid, body.get("due"))
+        except ReminderError as exc:
+            raise HubError(str(exc)) from None
+        return {"ok": r is not None}
 
     def ack_page(self, rid: str, token: str) -> str:
         """The page a reminder notification opens: shows the text (escaped)

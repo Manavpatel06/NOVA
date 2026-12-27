@@ -57,7 +57,7 @@ def test_spoken_times(text, expected):
     assert parse_when(text, NOW) == expected
 
 
-@pytest.mark.parametrize("text", ["", "tonight", "next week", "today at 2", "at 25", "at 7:75", "in banana minutes",
+@pytest.mark.parametrize("text", ["", "today", "today at 2", "banana Friday", "February 30", "2025-01-01 10:00", "the day before the exam", "at 25", "at 7:75", "in banana minutes",
                                   "soon", "in 400 days"])
 def test_unclear_or_past_times_are_none_so_nova_asks(text):
     assert parse_when(text, NOW) is None
@@ -366,7 +366,7 @@ async def test_timer_list_and_cancel():
      {"when": "tomorrow at 9", "text": "submit the assignment"}),
     ("set a timer for 10 minutes", "set_timer", {"duration": "10 minutes"}),
     ("what are my reminders", "list_reminders", {}),
-    ("cancel all my reminders", "cancel_reminders", {}),
+    ("cancel all my reminders", "cancel_reminders", {"which": "all"}),
 ])
 def test_routing(text, skill, params):
     m = Router(confidence_floor=0.42, ambiguity_margin=0.08).route(text)

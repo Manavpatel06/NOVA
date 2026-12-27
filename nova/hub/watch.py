@@ -31,6 +31,7 @@ DISK_GB = 5
 DISK_EVERY_S = 86400.0
 LOW_LEVELS = (20, 10)
 HEADS_UP_DAYS = 2
+APP_DOWN_S = 1800.0        # a connected app is tried again by itself; after this long he should know
 
 
 def count_due(text: str) -> tuple[int, int]:
@@ -53,11 +54,13 @@ class Watch:
                  connectors: Any = None, state_path: Path | None = None, heads_up_hour: int = 8,
                  clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = datetime.now,
                  brain_trouble: Callable[[], str] | None = None,
-                 canvas_feed_due: Callable[[int], "int | None"] | None = None) -> None:
+                 canvas_feed_due: Callable[[int], "int | None"] | None = None,
+                 calendar_blind: Callable[[], str] | None = None) -> None:
         from nova.hub.hub_skills import facts as hub_facts
 
         self._say = say
         self._brain_trouble = brain_trouble
+        self._calendar_blind = calendar_blind
         self._canvas_feed_due = canvas_feed_due    # Canvas by its calendar feed (ADR 0038)
         self._facts = facts or hub_facts
         self.connectors = connectors
@@ -86,6 +89,7 @@ class Watch:
         sent += self._disk(f)
         sent += self._heads_up()
         sent += self._brain()
+        sent += self._apps()
         for text in sent:
             self._say(text)
         return sent
@@ -149,6 +153,28 @@ class Watch:
         state["brain_trouble"] = today
         self._save(state)
         return [f"NOVA is on its backup brain: {trouble}."]
+
+    def _apps(self) -> list[str]:
+        """A connected app that stays away, or wants him to sign in again: once a day each (ADR 0052)."""
+        lines = {}
+        try:
+            for name, secs in (self.connectors.down() if hasattr(self.connectors, "down") else {}).items():
+                if secs >= APP_DOWN_S:
+                    lines[f"down:{name}"] = f"I haven't been able to reach {name.capitalize()} for a while. I keep trying."
+            if self._calendar_blind is not None and self._calendar_blind() == "signin":
+                lines["signin"] = "Google needs you to sign in again. On the hub: nova-hub connect signin, then the account."
+        except Exception:  # noqa: BLE001
+            return []
+        if not lines:
+            return []
+        today = self._now().strftime("%Y-%m-%d")
+        state = self._state()
+        told = state.get("apps") if isinstance(state.get("apps"), dict) else {}
+        new = [k for k in lines if told.get(k) != today]
+        if new:
+            state["apps"] = {**told, **{k: today for k in new}}
+            self._save(state)
+        return [lines[k] for k in new]
 
     # --- the morning heads-up -----------------------------------------------------------
 

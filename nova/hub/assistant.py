@@ -40,7 +40,7 @@ _log = get_logger("hub.assistant")
 HUB_SKILLS = frozenset({
     "time", "date", "weather", "capabilities",
     "remember", "recall", "forget",
-    "remind_me", "set_timer", "list_reminders", "cancel_reminders",
+    "remind_me", "set_timer", "list_reminders", "cancel_reminders", "move_reminder",
     "upgrade_nova", "upgrade_status", "discard_upgrade",
     "call_me",
     "build_project", "build_status",
@@ -73,7 +73,7 @@ _DOING = {
     "search_gmail": "Looking through your email", "get_gmail": "Reading the email", "draft_gmail": "Writing the draft",
     "get_events": "Checking your calendar", "manage_event": "Changing your calendar", "query_freebusy": "Checking when you're free",
     "gmail_message_labels": "Sorting your email", "canvas_due": "Checking what's due", "use_laptop": "Working on your laptop",
-    "remind_me": "Setting the reminder", "set_timer": "Setting the timer", "add_task": "Adding it to your list",
+    "remind_me": "Setting the reminder", "move_reminder": "Moving the reminder", "set_timer": "Setting the timer", "add_task": "Adding it to your list",
     "list_tasks": "Looking at your list", "what_now": "Looking at your day", "briefing": "Getting your briefing",
     "remember": "Making a note of that", "recall": "Thinking back", "weather": "Checking the weather", "tidy_folder": "Tidying the folder",
     "read_file": "Reading the file", "write_file": "Writing the file", "edit_file": "Changing the file", "list_folder": "Looking in the folder",
@@ -327,6 +327,14 @@ class HubAssistant:
                 notes = {}
             if notes:
                 apps = "; connected apps -- " + "; ".join(f"{k}: {v}" for k, v in sorted(notes.items()))
+            try:
+                down = sorted(self.connectors.down())
+            except Exception:  # noqa: BLE001
+                down = []
+            if down:
+                apps += ("; NOT reachable right now: " + ", ".join({"google": "google (his email and calendar)"}.get(n, n) for n in down)
+                         + " -- if he asks for something from there, say you can't see it at the moment and that you keep "
+                           "trying by yourself; never answer as if it were empty")
         return (f"{now}; {self.config.weather.location_name}; talking from: "
                 f"{getattr(self._channel, 'name', 'phone')}; {laptop}{apps}")
 

@@ -138,6 +138,7 @@ def _connectors():
 
     c = Connectors(DATA_DIR / "connectors.json", DATA_DIR / "connectors", builtin=builtin)
     c.start()   # in the background: NOVA answers while they start
+    c.keep_up()
     return c
 
 
@@ -262,6 +263,8 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
                       reminders=ReminderStore(DATA_DIR / "reminders.json").pending,
                       tasks=task_list.counts, waiting=lambda: len(tray.items()), warn=warn)
     local.update(day_mod.make_skills(day))
+    if connectors is not None:
+        connectors.on_ready = lambda name: day.again()
     local.update(hub_skills.doings_skill(lambda: list(getattr(holder.get("a"), "doings", []))))
 
     def run_loop(name: str, request: str) -> str:
@@ -280,6 +283,9 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
         loops.ensure_briefing(config.hub.heads_up_hour)
         if connectors is not None and any(s.get("name") == "google" and s.get("state") != "off" for s in connectors.status()):
             loops.ensure_triage(config.hub.heads_up_hour)     # needs his mail: made the first start after Google is connected
+        loops.ensure_ahead()
+    loops.speak = aloud
+    day.noticed = loops.noticed
     local.update(loops_mod.make_skills(loops))
     from nova.hub import laptop_job as laptop_mod
 
@@ -301,42 +307,55 @@ def _talk(config, egress: Egress, audit: AuditLog, devices=None, face=None, conn
         face.day = day.view
     talk.day = day
 
-    def notice(said: str) -> None:
-        """After a turn: is there something lasting about him in what he said? In the background."""
-        from nova.hub import learn as learn_mod
+    from nova.hub import learn as learn_mod
+    from nova.memory.store import default_store
 
-        if not learn_mod.worth_asking(said):
+    def ask_small(system: str, text: str, max_tokens: int = 160) -> str:
+        """One small question to Claude, outside any conversation."""
+        from nova.brain.agent import API_URL, API_VERSION
+        from nova.brain.keys import get_api_key
+        from nova.security.redact import redact
+
+        spend = getattr(assistant, "spend", None)
+        key = get_api_key()
+        if key is None or (spend is not None and not spend.allowed()):
+            raise LookupError("no API credit")
+        reply = egress.post_json(API_URL, {"model": config.brain.model, "max_tokens": max_tokens, "system": system,
+                                           "messages": [{"role": "user", "content": redact(
+                                               text, redact_terms=tuple(config.security.redact_terms))}]},
+                                 headers={"x-api-key": key, "anthropic-version": API_VERSION}, timeout=30.0)
+        if spend is not None:
+            spend.record(config.brain.model, reply.get("usage"))
+        return " ".join(b.get("text", "") for b in reply.get("content") or [] if b.get("type") == "text")
+
+    last_said = {"text": "", "at": 0.0}
+
+    def notice(said: str) -> None:
+        """After a turn: is there a correction, or something lasting about him, in what he said? In the background."""
+        before = last_said["text"] if time.time() - last_said["at"] < 300 else ""
+        last_said.update(text=said, at=time.time())
+        teaching = learn_mod.correcting(said)
+        if not teaching and not learn_mod.worth_asking(said):
             return
 
         def run() -> None:
-            from nova.brain.agent import API_URL, API_VERSION
-            from nova.brain.keys import get_api_key
-            from nova.memory.store import default_store
-            from nova.security.redact import redact
-
-            spend = getattr(assistant, "spend", None)
-            key = get_api_key()
-            if key is None or (spend is not None and not spend.allowed()):
-                return
-
-            def ask(system: str, text: str) -> str:
-                reply = egress.post_json(API_URL, {"model": config.brain.model, "max_tokens": 120, "system": system,
-                                                   "messages": [{"role": "user", "content": redact(
-                                                       text, redact_terms=tuple(config.security.redact_terms))}]},
-                                         headers={"x-api-key": key, "anthropic-version": API_VERSION}, timeout=20.0)
-                if spend is not None:
-                    spend.record(config.brain.model, reply.get("usage"))
-                return " ".join(b.get("text", "") for b in reply.get("content") or [] if b.get("type") == "text")
-
             try:
-                if learn_mod.learn(said, ask=ask, store=default_store()):
+                if teaching and learn_mod.lesson(said, before, ask=ask_small, store=default_store()):
+                    _log.info("kept how he wants something done")
+                elif learn_mod.learn(said, ask=ask_small, store=default_store()):
                     _log.info("kept something he said")          # never what
+            except LookupError:
+                pass                                             # no credit left: nothing to learn with
             except Exception as exc:  # noqa: BLE001
                 _log.warning("couldn't look for something to remember (%s)", type(exc).__name__)
 
         threading.Thread(target=run, name="learn", daemon=True).start()
 
     assistant.on_turn = notice
+    from datetime import datetime
+
+    talk.daily = learn_mod.Daily(DATA_DIR / "learned.json", ask=lambda s, t: ask_small(s, t, 500), store=default_store,
+                                 now=datetime.now)
     talk.loops = loops
     talk.tray = tray
     talk.devices = devices
@@ -510,7 +529,8 @@ def serve(config) -> int:
                        and talk.loops.all().get("morning briefing", {}).get("on"))
     watch = Watch(bark.say, connectors=connectors, state_path=DATA_DIR / "watch.json",
                   heads_up_hour=-1 if briefing_on else config.hub.heads_up_hour, brain_trouble=brain_trouble,
-                  canvas_feed_due=_canvas_feed_due(egress))
+                  canvas_feed_due=_canvas_feed_due(egress),
+                  calendar_blind=getattr(getattr(talk, "day", None), "blind", None))
 
     def watcher() -> None:   # NOVA warns first: power, heat, disk, the morning heads-up
         while True:
@@ -540,6 +560,10 @@ def serve(config) -> int:
                 loops.tick()
             except Exception as exc:  # noqa: BLE001
                 _log.error("loop tick failed (%s)", type(exc).__name__)
+            try:
+                talk.daily.tick()       # yesterday, read once after midnight (ADR 0052)
+            except Exception as exc:  # noqa: BLE001
+                _log.error("looking back over the day failed (%s)", type(exc).__name__)
 
     threading.Thread(target=looper, name="loops", daemon=True).start()
 

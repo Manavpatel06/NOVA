@@ -46,6 +46,8 @@ MAX_RESULT = 6000
 MAX_DESC = 300
 MAX_SCHEMA = 4000
 RESTART_GAP_S = 20.0
+RETRY_S = (30.0, 60.0, 120.0, 300.0, 600.0)     # a connector that is down is tried again after this long, then every ten minutes
+TEND_S = 10.0
 MAX_RESTART_WAIT_S = 25.0   # how long one request will wait for a stopped connector to be allowed to start again
 
 #: tools never offered, whatever the connector says (drafts only: CLAUDE.md / Manav)
@@ -346,6 +348,11 @@ class Connectors:
         self._state: dict[str, dict[str, Any]] = {}
         self._last_start: dict[str, float] = {}
         self._sleep = time.sleep
+        self._clock = time.monotonic
+        self._starting: dict[str, threading.Lock] = {}
+        self._tries: dict[str, int] = {}            # failed starts in a row
+        self._down_since: dict[str, float] = {}
+        self.on_ready: Callable[[str], Any] | None = None      # one came (back) up
 
     def start(self, wait: bool = False) -> None:
         """Start every enabled connector (in the background unless `wait`)."""
@@ -402,9 +409,76 @@ class Connectors:
         argv += ["--bind", str(state), str(state), "--chdir", str(state), "--", *cmd]
         return argv, env, str(state)
 
+    # --- keeping them up (ADR 0052) ---------------------------------------------------
+    # 2026-12-25: the hub started before its network did, Google failed its one try, and NOVA had no
+    # mail or calendar for two days without saying so.
+
+    def tend(self) -> list[str]:
+        """Start again whatever is down and due for another try. Returns the names tried."""
+        tried = []
+        for name, entry in list(self._entries.items()):
+            if not entry.get("enabled", True) or self._state.get(name, {}).get("state") in ("off", "starting"):
+                continue
+            with self._lock:
+                client = self._clients.get(name)
+            if client is not None and client.alive():
+                continue
+            now = self._clock()
+            self._down_since.setdefault(name, now)
+            wait = RETRY_S[min(self._tries.get(name, 0), len(RETRY_S) - 1)]
+            if now - self._last_start.get(name, -wait) < wait:
+                continue
+            tried.append(name)
+            self._start_one(name)
+        return tried
+
+    def keep_up(self) -> None:
+        def run() -> None:
+            while True:
+                self._sleep(TEND_S)
+                try:
+                    self.tend()
+                except Exception as exc:  # noqa: BLE001 -- the next look tries again
+                    _log.error("looking after the connectors failed (%s)", type(exc).__name__)
+
+        threading.Thread(target=run, name="connectors-tend", daemon=True).start()
+
+    def down(self) -> dict[str, float]:
+        """The connected apps NOVA can't reach right now, and for how many seconds."""
+        now = self._clock()
+        out = {}
+        for name, s in list(self._state.items()):
+            with self._lock:
+                client = self._clients.get(name)
+            if s.get("state") in ("failed", "starting") or (s.get("state") == "ready" and (client is None or not client.alive())):
+                out[name] = max(0.0, now - self._down_since.get(name, now))
+        return out
+
     def _start_one(self, name: str) -> None:
+        with self._lock:
+            lock = self._starting.setdefault(name, threading.Lock())
+        with lock:                               # a request and the look-after thread never start two at once
+            with self._lock:
+                client = self._clients.get(name)
+            if client is not None and client.alive():
+                return
+            self._start(name)
+        ok = self._state.get(name, {}).get("state") == "ready"
+        if not ok:
+            self._tries[name] = self._tries.get(name, 0) + 1
+            self._down_since.setdefault(name, self._clock())
+            return
+        self._tries.pop(name, None)
+        self._down_since.pop(name, None)
+        if self.on_ready is not None:
+            try:
+                self.on_ready(name)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("after a connector came up: %s", type(exc).__name__)
+
+    def _start(self, name: str) -> None:
         entry = self._entries[name]
-        self._last_start[name] = time.monotonic()
+        self._last_start[name] = self._clock()
         try:
             argv, env, cwd = self._argv(name, entry)
             client = self._factory(argv, env=env, cwd=cwd, name=name)
@@ -418,7 +492,8 @@ class Connectors:
                 client.close()
             except Exception:  # noqa: BLE001
                 pass
-            _log.error("Connector %s didn't start: %s %s", name, why, tail)
+            if not self._tries.get(name):        # the same trouble every ten minutes is one line in the log
+                _log.error("Connector %s didn't start: %s %s", name, why, tail)
             self._state[name] = {"state": "failed", "tools": 0, "error": why}
             return
         skills = self._build(name, entry, tools)
@@ -466,7 +541,7 @@ class Connectors:
             why = client.ended() if client is not None else ""
         except Exception:  # noqa: BLE001
             pass
-        wait = RESTART_GAP_S - (time.monotonic() - self._last_start.get(name, 0.0))
+        wait = RESTART_GAP_S - (self._clock() - self._last_start.get(name, 0.0))
         if wait > MAX_RESTART_WAIT_S:
             raise RuntimeError("it stopped and is restarting")
         if wait > 0:

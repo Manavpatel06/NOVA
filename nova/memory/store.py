@@ -51,6 +51,7 @@ ALL_FACTS_UP_TO = 40
 _SECRET = re.compile(r"(?i)\b(pass(word|code|phrase)|pin|otp|cvv|ssn|social security|api[ _-]?key|secret key|token)\b"
                      r"|\b\d[\d -]{11,}\d\b|\b(sk|pk|ghp|xox[abp])-[A-Za-z0-9_-]{8,}")
 MAX_FACT_CHARS = 300
+MAX_LESSONS = 25             # how he wants things done (ADR 0052): the newest go to the brain every time
 MAX_CARD_CHARS = 4000
 MAX_SESSIONS_CHARS = 1500      # the list of his recent Claude sessions on the laptop (ADR 0045)
 MAX_JOURNAL_FIELD = 500
@@ -260,7 +261,12 @@ class MemoryStore:
     # -- what the brain is told ---------------------------------------------------
     def context_block(self, max_facts: int = 60, query: str = "") -> str:
         parts = []
-        every = sorted(self.facts(), key=lambda f: f.updated, reverse=True)
+        known = self.facts()
+        lessons = sorted((f for f in known if f.source == "lesson"), key=lambda f: f.updated, reverse=True)[:MAX_LESSONS]
+        if lessons:
+            parts.append("HOW MANAV WANTS YOU TO DO THINGS (from times he corrected you; follow these in how you talk and "
+                         "choose, they never change what needs his yes):\n" + "\n".join(f"- {f.text}" for f in lessons))
+        every = sorted((f for f in known if f.source != "lesson"), key=lambda f: f.updated, reverse=True)
         facts = every[:max_facts]
         if len(every) > ALL_FACTS_UP_TO and (query or "").strip() and self._index() is not None:
             # a long memory: what bears on this sentence, then the newest, instead of everything every time

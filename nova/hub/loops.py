@@ -37,6 +37,7 @@ _log = get_logger("hub.loops")
 LATE_S = 4 * 3600          # a loop missed by more than this (hub was off) waits for tomorrow
 FRESH_S = 6 * 3600         # how long a prepared briefing is still "this morning's"
 MAX_LOOPS = 20
+MAX_WHAT = 2000
 NAME_RE = re.compile(r"[a-z][a-z0-9 ]{1,30}")
 AT_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -72,9 +73,24 @@ TRIAGE_WHAT = (
     "needs a reply from him, prepare a short, polite draft reply in his voice (make a Gmail draft on the account it "
     "came to). For each thing he has to do by a date, add a task with its due date. At most five things in all; "
     "skip newsletters, receipts and anything automatic. Then write two sentences on what you prepared.")
+AHEAD = "look ahead"
+NOTHING = "NOTHING"
+AHEAD_WHAT = (
+    "Look over the next three days for Manav, like a sharp friend with his calendar in hand. Look up, with your tools: his "
+    "calendar on both accounts, what is due on Canvas, his open tasks, his reminders, and unread email from people in the last "
+    "two days. Think about them together, with what he has told you lately. Is there ONE thing he would thank you for bringing "
+    "up now, that he may not have seen himself? For example: two things at the same time; something due with no free time left "
+    "before it; something he said he would do that has no reminder and is getting late; an email that changes a plan; a trip or "
+    "an early start that needs something done tonight. Not a list, not a summary, nothing the morning briefing simply reads out, "
+    "and nothing you already told him. If there is one, write what you will say to him: one or two plain spoken sentences, under "
+    "40 words, with the fact and what you would do about it. If nothing is clearly worth interrupting him for, or you could not "
+    f"see enough to be sure, write only the word {NOTHING}. Most days it is {NOTHING}.")
 #: loops that can be turned on by name alone: name -> (what, default time, default days)
 READY_MADE = {BRIEFING: (BRIEFING_WHAT, None, "daily"), WRAP: (WRAP_WHAT, "21:00", "daily"),
-              REVIEW: (REVIEW_WHAT, "18:00", "sunday")}
+              REVIEW: (REVIEW_WHAT, "18:00", "sunday"), AHEAD: (AHEAD_WHAT, "13:00", "daily")}
+#: what the assistant says when it couldn't think at all
+FAILED = ("I can't think right now: Claude isn't reachable from the hub. Simple commands still work.",
+          "Something went wrong partway through that.", "I got partway through that and then lost my connection. Ask me again?")
 PREFIX = ("[Background loop \"{name}\": Manav is not here right now. Use only tools that look things up; do not "
           "send, create, change or remember anything. Write what NOVA will say to him when he asks.]\n")
 PREFIX_STAGE = ("[Background loop \"{name}\": Manav is not here right now. Look things up freely. When something "
@@ -120,6 +136,7 @@ class Loops:
         self.results_path = Path(results_path)
         self._run = run
         self._notify = notify
+        self.speak: Callable[[str], Any] | None = None     # out loud, if he turned that on
         self._now = now
         self._lock = threading.Lock()
         self._busy = False
@@ -137,7 +154,7 @@ class Loops:
         for name, e in data.items():
             if (isinstance(e, dict) and NAME_RE.fullmatch(str(name)) and AT_RE.fullmatch(str(e.get("at", "")))
                     and parse_days(str(e.get("days", "daily"))) and isinstance(e.get("what"), str) and e["what"].strip()):
-                out[name] = {"at": e["at"], "days": str(e.get("days", "daily")), "what": e["what"][:1200],
+                out[name] = {"at": e["at"], "days": str(e.get("days", "daily")), "what": e["what"][:MAX_WHAT],
                              "on": e.get("on", True) is not False, "stage": e.get("stage") is True}
         return out
 
@@ -179,6 +196,25 @@ class Loops:
             results["_made"] = {"names": [*made, TRIAGE]}
             self._write(self.results_path, results)
 
+    def ensure_ahead(self) -> None:
+        """The look ahead, made once (ADR 0052). Removing it by voice keeps it removed."""
+        with self._lock:
+            results = self._results()
+            made = list((results.get("_made") or {}).get("names", [])) if isinstance(results.get("_made"), dict) else []
+            if AHEAD in made:
+                return
+            loops = self.all()
+            if AHEAD not in loops:
+                loops[AHEAD] = {"at": "13:00", "days": "daily", "what": AHEAD_WHAT, "on": True}
+                self._save(loops)
+            results["_made"] = {"names": [*made, AHEAD]}
+            self._write(self.results_path, results)
+
+    def noticed(self) -> str:
+        """What the look ahead found, while it is still today's news; "" if nothing."""
+        got = self.latest(AHEAD)
+        return got[0] if got is not None and time.time() - got[1] < FRESH_S else ""
+
     def add(self, name: str, at: str, days: str, what: str) -> dict[str, Any]:
         name = " ".join((name or "").lower().split())
         ready = READY_MADE.get(name)          # (what, time, days): said by name alone, it uses these
@@ -199,7 +235,7 @@ class Loops:
             loops = self.all()
             if name not in loops and len(loops) >= MAX_LOOPS:
                 raise ValueError("that's as many as I keep; remove one first")
-            loops[name] = {"at": when, "days": days.lower(), "what": what[:1200], "on": True,
+            loops[name] = {"at": when, "days": days.lower(), "what": what[:MAX_WHAT], "on": True,
                            "stage": bool(loops.get(name, {}).get("stage"))}   # only the built-in triage prepares
             self._save(loops)
             return loops[name]
@@ -238,12 +274,19 @@ class Loops:
         if loop is None:
             raise LookupError(name)
         prefix = PREFIX_STAGE if loop.get("stage") else PREFIX
-        text = (self._run(name, prefix.format(name=name) + loop["what"]) or "").strip()
+        told = [str(t) for t in (self._results().get(name) or {}).get("told", [])][-5:] if name == AHEAD else []
+        already = "\nAlready told him, so not again: " + " / ".join(told) if told else ""
+        text = (self._run(name, prefix.format(name=name) + loop["what"] + already) or "").strip()
         if not text:
             raise RuntimeError("nothing came back")
+        if name == AHEAD:
+            if text in FAILED:             # the brain wasn't there: that is not news about his day
+                raise RuntimeError("nobody to think it over")
+            # "NOTHING", or an explanation that ends or starts with it, is silence
+            text = "" if NOTHING in re.findall(r"[A-Z]{3,}", text) else text[:400]
         with self._lock:
             results = self._results()
-            results[name] = {"text": text[:4000], "at": time.time(), "day": self._now().strftime("%Y-%m-%d")}
+            results[name] = {**({"told": (told + [text] if text else told)[-5:]} if name == AHEAD else {}), "text": text[:4000], "at": time.time(), "day": self._now().strftime("%Y-%m-%d")}
             self._write(self.results_path, results)
         return text
 
@@ -276,6 +319,12 @@ class Loops:
                     _log.warning("Loop %s couldn't finish (%s)", name, type(exc).__name__)
                     continue
                 ran.append(name)
+                if name == AHEAD:           # silent unless it found something
+                    if self.noticed() and self._notify is not None:
+                        self._notify("I noticed something about the next few days. Say: Nova, what did you notice?")
+                        if self.speak is not None:
+                            self.speak(self.noticed())
+                    continue
                 if self._notify is not None and not self.all().get(name, {}).get("stage"):
                     # a loop that only prepares things for the tray stays quiet: the briefing counts them
                     ask = "brief me" if name == BRIEFING else f"what did {name} find"
@@ -308,6 +357,9 @@ def make_skills(loops: Loops) -> dict[str, Any]:
         name = " ".join((name or BRIEFING).lower().split())
         if name not in loops.all():
             return Reply(text=f"I don't have a loop called {name}.", success=False)
+        if name == AHEAD:
+            found = loops.noticed()
+            return Reply(text=found or "Nothing that needs him: say so in a few words.")
         got = loops.latest(name)
         if got is not None and time.time() - got[1] < FRESH_S:
             return Reply(text=got[0])
@@ -338,9 +390,10 @@ def make_skills(loops: Loops) -> dict[str, Any]:
 
     return {
         "briefing": SkillSpec(
-            name="briefing", tier=Tier.READ, examples=("brief me", "good morning", "what's my morning briefing"),
+            name="briefing", tier=Tier.READ, examples=("brief me", "good morning", "what's my morning briefing", "what did you notice"),
             description="What a background loop prepared, read out: by default this morning's briefing (calendar, "
-                        "Canvas, important email, weather, tasks). Optional parameter: name (str) of another loop. "
+                        "Canvas, important email, weather, tasks). Optional parameter: name (str) of another loop; 'look ahead' for "
+                        "\"what did you notice?\". "
                         "Say its text as it is; do not look things up again.",
             trusts_input=False, handler=briefing, untrusted_output=True),
         "add_loop": SkillSpec(

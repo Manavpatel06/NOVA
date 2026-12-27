@@ -25,6 +25,29 @@ _WHEN = r"(?:in|at|tomorrow|tonight|today|this) [\w :.'-]+?"
 _YES = {"yes", "true", "1", "urgent", "urgently", "important"}
 
 
+def _when_again(when: str) -> str:
+    said = " ".join((when or "").split())[:60]
+    return "When should I remind you?" + (f" I couldn't make a time out of \"{said}\"; one like 2026-12-28 10:00 always works." if said else "")
+
+
+async def _pending(ctx: SkillCtx, which: str) -> list[dict]:
+    """The waiting reminders `which` could mean: all of them for "", the best matches otherwise."""
+    from nova.security.ownwords import STOP, _same, words
+
+    out = await hub_post(ctx.config, ctx.egress, "/v1/reminders/list", {})
+    items = [r for r in (out.get("reminders") or []) if isinstance(r, dict) and r.get("id")] if isinstance(out, dict) else []
+    want = [w for w in words(which) if w not in STOP and w not in ("reminder", "reminders", "timer", "timers", "about")]
+    if not want:
+        return [r for r in items if "timer" in str(r.get("text", ""))] or items if "timer" in which.lower() else items
+    scored = [(sum(any(_same(w, x) for x in words(str(r.get("text", "")))) for w in want), r) for r in items]
+    best = max((n for n, _ in scored), default=0)
+    return [r for n, r in scored if n == best and n > 0]
+
+
+def _which_one(items: list[dict]) -> str:
+    return "Which one: " + "; ".join(str(r.get("text", ""))[:60] for r in items[:4]) + "?"
+
+
 def _note(alerts_ready: bool) -> str:
     return "" if alerts_ready else " Your phone alerts aren't set up yet, so I can't ring you."
 
@@ -36,7 +59,8 @@ def _note(alerts_ready: bool) -> str:
               "remind me tomorrow at 9 to submit the assignment"],
     description=("Set a reminder that rings Manav's iPhone at a time, even if the laptop is off. Params: text (what "
                  "to remind him of, e.g. 'call mom'), when (as he said it: 'in 20 minutes', 'at 5:30 pm', "
-                 "'tomorrow at 9', 'tonight at 8'), urgent ('yes' only if he says it's urgent or important: it then "
+                 "'Friday', 'next Tuesday evening', 'January 5th at 10', or exactly: '2026-12-28 10:00'; for anything vaguer, like "
+                 "'before my flight', work out the exact time first), urgent ('yes' only if he says it's urgent or important: it then "
                  "rings through silent mode until he taps it), call ('yes' only if he asks NOVA to call/phone him "
                  "then: NOVA also phones him, when phone calls are set up)."),
     trusts_input=False,
@@ -55,7 +79,7 @@ async def remind_me(ctx: SkillCtx, text: str, when: str, urgent: str = "", call:
     now = datetime.now()
     due = parse_when(when, now)
     if due is None:
-        return Reply(text="When should I remind you?", success=False)
+        return Reply(text=_when_again(when), success=False)
     text = " ".join(text.strip().split())[:200]
     if not text:
         return Reply(text="What should I remind you about?", success=False)
@@ -136,18 +160,57 @@ async def list_reminders(ctx: SkillCtx) -> Reply:
 @skill(
     name="cancel_reminders",
     tier=Tier.ACT,
-    examples=["cancel all my reminders", "clear my reminders", "cancel my timer"],
-    description="Cancel all of Manav's upcoming reminders and timers. No params.",
+    examples=["cancel the resume reminder", "cancel all my reminders", "cancel my timer"],
+    description=("Cancel one of Manav's upcoming reminders or timers, or all of them. Param: which (a few words of it, "
+                 "like 'resume'; 'all' only when he says all or every)."),
     trusts_input=False,
     patterns=[
-        r"(?:cancel|clear|delete|remove) (?:all )?(?:of )?my (?:reminders|timers|timer|reminder)",
-        r"(?:cancel|stop) (?:the|my) timer",
+        r"(?:cancel|clear|delete|remove) (?P<which>all )?(?:of )?my (?:reminders|timers)",
+        r"(?:cancel|stop|delete|remove) (?:the|my) (?P<which>timer|reminder)",
     ],
 )
-async def cancel_reminders(ctx: SkillCtx) -> Reply:
+async def cancel_reminders(ctx: SkillCtx, which: str = "all") -> Reply:
     try:
-        out = await hub_post(ctx.config, ctx.egress, "/v1/reminders/cancel", {"id": "all"})
+        rid = "all"
+        if (which or "all").strip().lower() not in ("all", "everything", "every one", "all of them"):
+            found = await _pending(ctx, which)
+            if not found:
+                return Reply(text="I don't see that one in your reminders.", success=False)
+            if len(found) > 1:
+                return Reply(text=_which_one(found), success=False)
+            rid = str(found[0]["id"])
+        out = await hub_post(ctx.config, ctx.egress, "/v1/reminders/cancel", {"id": rid})
     except HubUnavailable:
         return Reply(text=NO_HUB, success=False)
+    if rid != "all":
+        return Reply(text=f"Cancelled: {str(found[0].get('text', ''))[:80]}.")
     n = int(out.get("cancelled", 0)) if isinstance(out, dict) else 0
     return Reply(text="Done, nothing's left." if n else "There weren't any to cancel.")
+
+
+@skill(
+    name="move_reminder",
+    tier=Tier.ACT,
+    examples=["move the resume reminder to Friday", "push that reminder back to 6 pm"],
+    description=("Change when one of Manav's reminders rings, instead of making a second one. Params: which (a few words "
+                 "of it), when (the new time, as for remind_me)."),
+    trusts_input=False,
+    patterns=[r"(?:move|push|change|shift) (?:the |my )?(?P<which>.+?) reminder (?:back )?to (?P<when>.+)"],
+)
+async def move_reminder(ctx: SkillCtx, which: str, when: str) -> Reply:
+    now = datetime.now()
+    due = parse_when(when, now)
+    if due is None:
+        return Reply(text=_when_again(when), success=False)
+    try:
+        found = await _pending(ctx, which)
+        if not found:
+            return Reply(text="I don't see that one in your reminders.", success=False)
+        if len(found) > 1:
+            return Reply(text=_which_one(found), success=False)
+        out = await hub_post(ctx.config, ctx.egress, "/v1/reminders/move", {"id": found[0]["id"], "due": due.timestamp()})
+    except HubUnavailable:
+        return Reply(text=NO_HUB, success=False)
+    if not (isinstance(out, dict) and out.get("ok")):
+        return Reply(text="That one just went off, so there's nothing to move.", success=False)
+    return Reply(text=f"Moved: {str(found[0].get('text', ''))[:80]}, {say_when(due, now)}.")

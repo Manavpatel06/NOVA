@@ -110,6 +110,20 @@ class ReminderStore:
             self._save(items)
             return n
 
+    def move(self, rid: str, due: Any) -> dict[str, Any] | None:
+        """Put one pending reminder at another time. None if there is no such one."""
+        now = self._clock()
+        if isinstance(due, bool) or not isinstance(due, (int, float)) or not now - 60 <= due <= now + MAX_AHEAD_S:
+            raise ReminderError("due must be in the next year")
+        with self._lock:
+            items = self._load()
+            for r in items:
+                if r.get("id") == rid and not r.get("done"):
+                    r["due"], r["sent"], r["last_sent"] = float(due), 0, 0.0
+                    self._save(items)
+                    return r
+            return None
+
     def ack(self, rid: str, token: str) -> dict[str, Any] | None:
         with self._lock:
             items = self._load()

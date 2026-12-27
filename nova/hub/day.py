@@ -24,10 +24,16 @@ from nova.security.tiers import Tier
 _log = get_logger("hub.day")
 
 REFRESH_S = 600.0
+RETRY_S = 60.0            # after a read that failed
+BLIND_S = 3 * 3600.0       # a calendar last read longer ago than this is not today's calendar any more
 VIEW_S = 5.0
 WARN_MIN = 10
 MAX_SHOWN = 6
 _LINE = re.compile(r'^- "(.*)" \(Starts: (\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?)?)[^,)]*,? ?.*$')
+
+
+class NeedsSignIn(LookupError):
+    """Google wants him to sign in again."""
 
 
 def parse_events(text: str) -> list[tuple[datetime, str, bool]]:
@@ -45,6 +51,9 @@ def parse_events(text: str) -> list[tuple[datetime, str, bool]]:
         if title:
             out.append((at.astimezone() if at.tzinfo else at.astimezone(), title, "T" not in m.group(2)))
     return out
+
+
+_SIGN_IN = re.compile(r"(?i)\b401\b|unauthori[sz]ed|invalid_grant|re-?auth|authenticat|credentials|sign.?in")
 
 
 def clock(at: datetime) -> str:
@@ -67,6 +76,9 @@ class Day:
         self._lock = threading.Lock()
         self._events: list[tuple[datetime, str, bool]] = []
         self._read_at: datetime | None = None
+        self._calendar_at: datetime | None = None      # when the calendar itself last answered
+        self._trouble = ""                             # why it doesn't: "", "away" or "signin"
+        self.noticed: Callable[[], str] = lambda: ""   # what the look ahead found today (ADR 0052)
         self._told: set[str] = set()
         self._view: dict[str, Any] | None = None
         self._view_at: float | None = None
@@ -97,9 +109,12 @@ class Day:
             try:
                 for text in self._calendar(start, end):
                     got += parse_events(text)
-                ok = True
+                ok, self._calendar_at, self._trouble = True, now, ""
             except Exception as exc:  # noqa: BLE001
-                _log.warning("couldn't read the calendar for the day view (%s)", type(exc).__name__)
+                trouble = "signin" if isinstance(exc, NeedsSignIn) else "away"
+                if trouble != self._trouble:                # said once, not every ten minutes for two days
+                    _log.warning("couldn't read the calendar for the day view (%s)", type(exc).__name__)
+                self._trouble = trouble
         if self._due is not None:
             try:
                 got += [(at, title[:60], False) for at, title, _all in self._due()]
@@ -114,10 +129,24 @@ class Day:
                     if (e[0], e[1]) not in seen:       # the same thing in two calendars
                         seen.add((e[0], e[1]))
                         keep.append(e)
+                if self._trouble:                  # the due dates came, the calendar didn't: keep what was known of it
+                    keep = sorted(keep + [e for e in self._events if (e[0], e[1]) not in seen])
                 self._events = keep
 
     def stale(self) -> bool:
-        return self._read_at is None or (self._now() - self._read_at).total_seconds() >= REFRESH_S
+        return self._read_at is None or (self._now() - self._read_at).total_seconds() >= (RETRY_S if self._trouble else REFRESH_S)
+
+    def again(self) -> None:
+        """Read it all at the next look: a connected app just came back."""
+        self._read_at = None
+
+    def blind(self) -> str:
+        """Why NOVA can't say what is on his calendar: "signin", "away", or "" when it can."""
+        if self._calendar is None or not self._trouble:
+            return ""
+        if self._calendar_at is not None and (self._now() - self._calendar_at).total_seconds() < BLIND_S:
+            return ""
+        return self._trouble
 
     def _today(self) -> list[tuple[datetime, str, bool]]:
         now = self._now()
@@ -154,6 +183,14 @@ class Day:
         else:
             head = "That's it for today." if timed else "Nothing on today."
         bits = []
+        blind = self.blind()
+        if blind:                       # never "nothing on" about a calendar it can't see
+            cant = "Google needs you to sign in again" if blind == "signin" else "I can't see your calendar right now"
+            if ahead:
+                bits.append(cant)
+                head = head if mins <= 30 else f"{ahead[0][1]} at {clock(ahead[0][0])}."
+            else:
+                head = cant + "."
         n = self._safe(self._waiting)
         if n:
             bits.append("one thing is waiting for you" if n == 1 else f"{n} things are waiting for you")
@@ -166,9 +203,13 @@ class Day:
         if whole:
             bits.append("today: " + ", ".join(whole[:2]))
         sub = "; ".join(bits)
+        sub = sub[:1].upper() + sub[1:] + ("." if sub else "")
+        found = " ".join(str(self._safe(self.noticed) or "").split())
+        if found:
+            sub = f"{sub} {found[:200]}".strip()
         recent = [e for e in timed if e[0] <= now][-1:]
         items = [{"at": clock(e[0]), "min": e[0].hour * 60 + e[0].minute, "title": e[1]} for e in (recent + ahead)[:MAX_SHOWN]]
-        return {"headline": head, "sub": sub[:1].upper() + sub[1:] + ("." if sub else ""), "items": items}
+        return {"headline": head, "sub": sub, "items": items}
 
     @staticmethod
     def _safe(fn: Callable[[], Any]) -> Any:
@@ -217,7 +258,7 @@ def calendar_reader(connectors: Any) -> Callable[[datetime, datetime], list[str]
         if spec is None:
             raise LookupError("Google isn't connected yet")
         prop = ((spec.input_schema or {}).get("properties") or {}).get("user_google_email") or {}
-        out = []
+        out, signin = [], False
         for label in prop.get("enum") or [None]:
             params = {"time_min": start.isoformat(), "time_max": end.isoformat(), "max_results": 30}
             if label:
@@ -225,6 +266,10 @@ def calendar_reader(connectors: Any) -> Callable[[datetime, datetime], list[str]
             reply = asyncio.run(spec.handler(None, **params))
             if reply.success:
                 out.append(reply.text)
+            elif _SIGN_IN.search(reply.text or ""):
+                signin = True
+        if signin and not out:
+            raise NeedsSignIn("Google needs signing in again")
         if not out:
             raise LookupError("no calendar could be read")
         return out

@@ -24,7 +24,6 @@ from nova.security.tiers import Tier
 
 MAX_TASKS = 500
 MAX_TEXT = 160
-DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _LINE = re.compile(r"(?:(x) (\d{4}-\d{2}-\d{2}) )?(\d{4}-\d{2}-\d{2}) (.+?)(?: due:(\d{4}-\d{2}-\d{2}))?")
 _WORD = re.compile(r"[a-z0-9']+")
 _SMALL = frozenset("the a an my to of for and on in at it that this is i".split())
@@ -39,21 +38,13 @@ class Task:
 
 
 def parse_due(when: str, today: date) -> str:
-    """"today", "tomorrow", a weekday name or 2026-12-01 -> an ISO date ("" if none or not understood)."""
-    w = (when or "").strip().lower()
-    if not w:
-        return ""
-    if w in ("today", "tonight"):
-        return today.isoformat()
-    if w == "tomorrow":
-        return (today + timedelta(days=1)).isoformat()
-    for n, day in enumerate(DAYS):
-        if w in (day, day[:3]):
-            return (today + timedelta(days=(n - today.weekday()) % 7 or 7)).isoformat()
-    try:
-        return date.fromisoformat(w).isoformat()
-    except ValueError:
-        return ""
+    """"today", "Friday", "next week", "January 5th", 2026-12-01 -> an ISO date ("" if none or not understood)."""
+    from nova.when import parse_day
+
+    day = parse_day(when, today) if (when or "").strip() else None
+    if day == today and re.fullmatch(r"\s*(?:on )?[a-z]+day\s*", when.lower()) and "today" not in when.lower():
+        day = today + timedelta(days=7)         # "Friday", said on a Friday: the coming one
+    return day.isoformat() if day else ""
 
 
 def _words(text: str) -> set[str]:
@@ -122,6 +113,18 @@ class Tasks:
                     self._write(tasks)
                     return
 
+    def change(self, task: Task, due: str | None = None) -> Task | None:
+        """Another due date ("" for none), or None to take it off the list without doing it."""
+        with self._lock:
+            tasks = self.all()
+            for n, t in enumerate(tasks):
+                if t == task:
+                    new = None if due is None else Task(text=t.text, added=t.added, due=due, done=t.done)
+                    tasks[n:n + 1] = [new] if new else []
+                    self._write(tasks)
+                    return new
+            return None
+
     def counts(self) -> dict[str, int]:
         today = self._today().isoformat()
         tasks = self.all()
@@ -160,7 +163,8 @@ def make_skills(tasks: Tasks, waiting: Any = None) -> dict[str, Any]:
             t = tasks.add(task, due)
         except (ValueError, OSError) as exc:
             return Reply(text=f"I couldn't add that: {exc}.", success=False)
-        return Reply(text=f"Added: {t.text}{_say_due(t.due, tasks._today())}.")
+        lost = "" if t.due or not (due or "").strip() else f" No day set: I couldn't make one out of \"{due[:40]}\"."
+        return Reply(text=f"Added: {t.text}{_say_due(t.due, tasks._today())}.{lost}")
 
     async def list_tasks(ctx):
         todo = tasks.open()
@@ -182,7 +186,31 @@ def make_skills(tasks: Tasks, waiting: Any = None) -> dict[str, Any]:
         left = tasks.counts()["open"]
         return Reply(text=f"Done: {hits[0].text}. {left} left." if left else f"Done: {hits[0].text}. Your list is clear.")
 
+    async def change_task(ctx, task: str, due: str = "", drop: str = ""):
+        hits = tasks.find(task)
+        if not hits:
+            return Reply(text=f"I don't see {task} on your list.", success=False)
+        if len(hits) > 1:
+            return Reply(text="Which one: " + "; ".join(t.text for t in hits[:4]) + "?", success=False)
+        if str(drop).strip().lower() in ("yes", "true", "1"):
+            tasks.change(hits[0])
+            return Reply(text=f"Took {hits[0].text} off your list.")
+        if not str(due).strip():
+            return Reply(text=f"What should change about {hits[0].text}: the day, or off the list?", success=False)
+        whenever = str(due).strip().lower() in ("none", "no date", "whenever", "someday")
+        day = "" if whenever else parse_due(due, tasks._today())
+        if not day and not whenever:
+            return Reply(text=f"I couldn't make a day out of \"{due}\"; one like 2026-12-28 always works.", success=False)
+        tasks.change(hits[0], day)
+        return Reply(text=f"Okay: {hits[0].text}{_say_due(day, tasks._today()) or ', no date'}.")
+
     return {
+        "change_task": SkillSpec(
+            name="change_task", tier=Tier.ACT, examples=("push the resume task to next week", "take buy milk off my list"),
+            description="Change one task on Manav's list, instead of adding a second one: a new due day, or off the list "
+                        "undone. Parameters: task (str, a few words of it), due (str: a day, or 'none'), drop (str: 'yes' "
+                        "only when he no longer wants it; finished ones go to finish_task).",
+            trusts_input=False, handler=change_task, confirm_phrase="change {task} on your list"),
         "what_now": SkillSpec(
             name="what_now", tier=Tier.READ, examples=("what should I do now", "what's next", "what should I work on"),
             description="When Manav asks what to do now or next: his open tasks and how many prepared things are "
@@ -191,7 +219,7 @@ def make_skills(tasks: Tasks, waiting: Any = None) -> dict[str, Any]:
         "add_task": SkillSpec(
             name="add_task", tier=Tier.ACT, examples=("add buy milk to my list", "put call the bank on my tasks for tomorrow"),
             description="Add one thing to Manav's task list. Parameters: task (str, short), due (str, optional: "
-                        "today, tomorrow, a weekday name, or YYYY-MM-DD). For a timed nudge use remind_me instead.",
+                        "today, Friday, next week, January 5th, or YYYY-MM-DD). For a timed nudge use remind_me instead.",
             trusts_input=False, handler=add_task, confirm_phrase="add {task} to your list",
             own_words=OwnWords(cues=frozenset({"list", "task", "tasks", "todo", "todos"}))),
         "list_tasks": SkillSpec(
